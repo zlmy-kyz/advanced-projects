@@ -13,9 +13,10 @@ set_property -dict {PACKAGE_PIN P14 IOSTANDARD LVCMOS33} [get_ports {led[1]}]
 set_property -dict {PACKAGE_PIN N16 IOSTANDARD LVCMOS33} [get_ports {led[2]}]
 set_property -dict {PACKAGE_PIN M14 IOSTANDARD LVCMOS33} [get_ports {led[3]}]
 
-# 串口在 Pmod A：1 脚 = FPGA 发送，2 脚 = FPGA 接收，5 脚 = GND。模块必须是 3.3V 电平，不要接它的 VCC
-set_property -dict {PACKAGE_PIN Y18 IOSTANDARD LVCMOS33} [get_ports uart_tx]
-set_property -dict {PACKAGE_PIN Y19 IOSTANDARD LVCMOS33 PULLUP true} [get_ports uart_rx]
+# 串口在 40 针树莓派接口（手册表 22）：37 脚 = FPGA 发送，35 脚 = FPGA 接收，39 脚 = GND，离 2、4 脚的 5V 最远。
+# 模块必须是 3.3V 电平，不要接它的 VCC
+set_property -dict {PACKAGE_PIN W9 IOSTANDARD LVCMOS33} [get_ports uart_tx]
+set_property -dict {PACKAGE_PIN Y8 IOSTANDARD LVCMOS33 PULLUP true} [get_ports uart_rx]
 
 # 按键、开关、LED、串口都是慢速异步信号，里面有两级同步器，不做时序检查
 set_false_path -from [get_ports {btn[*] sw[*] uart_rx}]

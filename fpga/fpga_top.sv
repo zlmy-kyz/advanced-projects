@@ -1,4 +1,4 @@
-// PYNQ-Z2 顶层：125MHz 输入时钟 → MMCM → CPU 时钟；串口接 Pmod A；BTN0 = 复位
+// PYNQ-Z2 顶层：125MHz 输入时钟 → MMCM → CPU 时钟；串口接 40 针树莓派接口；BTN0 = 复位
 // CPU 频率 = 8000 / CLK_DIV8 MHz（VCO 固定 1000MHz，输出分频 = CLK_DIV8 / 8）：80 → 100MHz，96 → 83.3MHz，72 → 111.1MHz
 module fpga_top #(
   parameter int CLK_DIV8 = 80,
@@ -8,8 +8,8 @@ module fpga_top #(
   input  logic [3:0] btn,
   input  logic [1:0] sw,
   output logic [3:0] led,
-  output logic       uart_tx,                 // Pmod A 1 脚，接 USB 转 TTL 模块的 RXD
-  input  logic       uart_rx                  // Pmod A 2 脚，接 USB 转 TTL 模块的 TXD
+  output logic       uart_tx,                 // 40 针接口 37 脚，接 USB 转 TTL 模块的 RXD
+  input  logic       uart_rx                  // 40 针接口 35 脚，接 USB 转 TTL 模块的 TXD
 );
   localparam logic [31:0] CLK_HZ = 32'(64'd8_000_000_000 / 64'(CLK_DIV8));
   logic fb, fb_b, clk_u, clk, locked;

@@ -7,27 +7,29 @@
 | CoreMark/MHz | **7.48** | 6.60 | RTL 仿真，100 次迭代 |
 | Sobel 320×240，协处理器比软件快 | 26.7 倍 | 29.1 倍 | RTL 仿真 |
 | riscv-tests | 93 / 93 | 93 / 93 | RTL 仿真，跳过 3 项（见 docs/verification.md） |
-| 频率、面积、板上 CoreMark 总分 | 待测 | 待测 | 要在 Vivado 和板子上跑 |
+| **板上 CoreMark 总分** | **750.8**（7.508 CoreMark/MHz，跑 14 秒） | 没测 | PYNQ-Z2 实测，GCC 13.2.0 |
+| 频率 | 100 MHz（WNS 0.000，WHS +0.029 ns） | 没测 | Vivado 2019.2 布线后 |
+| 面积（LUT / FF / BRAM / DSP） | 25,026 / 8,611 / 72 / 8 | 没测 | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
 
-**目前全部结果来自仿真。** CoreMark 官方要求至少跑 10 秒，所以正式成绩以板上结果为准。
+板上六项测试（hello、echo、irq、ctest、sobel、coremark）连跑三遍全部通过，报告在 [results/board_report.md](results/board_report.md)。报告里的 Sobel 加速比是 23.0 倍，因为用的是另一张图：协处理器同样是 40,332 拍，软件在那张图上更快；板上跑和仿真相同的那张图也是 26.7 倍。
 
 ## 六个任务
 
 | 任务 | 内容 | 状态 | 在哪 |
 |---|---|---|---|
 | 1 | 自研流水线、RV32I 补齐、性能计数器 | 完成，另加 M、Zba/Zbb/Zbs | `rtl/core/` |
-| 2 | 自研 UART、APB 总线、FIFO、中断 | RTL 和仿真完成 | `rtl/soc/` |
-| 2 | FPGA 综合、下板、回显、跑程序 | **脚本写好，待跑** | `fpga/`、`tools/rvtool.py` |
+| 2 | 自研 UART、APB 总线、FIFO、中断 | 完成 | `rtl/soc/` |
+| 2 | FPGA 综合、下板、回显、跑程序 | 三发 100 MHz 完成 | `fpga/`、`tools/rvtool.py` |
 | 3 | 工具链、riscv-tests、自写 C 测试、逐字节比对 | 完成 | `scripts/`、`tests/`、`sw/ctest/` |
 | 4 | NICE 四通道、itag 跟踪、Sobel | 完成 | `rtl/nice/` |
-| 5 | 软硬件对比：加速比、周期数 | 仿真完成，板上待测 | `sw/sobel/` |
-| 5 | Fmax、LUT/FF/DSP/BRAM | **待跑** | `fpga/flow.tcl` 自动统计 |
+| 5 | 软硬件对比：加速比、周期数 | 完成，板上实测和仿真一致 | `sw/sobel/` |
+| 5 | Fmax、LUT/FF/DSP/BRAM | 三发完成，双发没测 | `fpga/flow.tcl` 自动统计 |
 | 6 | 后端（选做） | 没开始，FPGA 版通过以后单独定 sky130 版 | |
 
 ## 上板
 
-1. 跳线：JP1 放 JTAG，J9 放 USB。USB 线接 J8（供电和 JTAG）。
-2. USB 转 TTL 模块（**3.3V**）接 Pmod A：模块 RXD ← 1 脚，模块 TXD → 2 脚，GND ↔ 5 脚。不要接模块的 VCC。
+1. 跳线：JP1 放 JTAG，J9 放 USB。USB 线接 J8（供电和 JTAG）。**插上网线**（另一头接路由器或电脑）：125MHz 时钟来自以太网芯片，不插网线时会周期性中断，板子每 2.6 秒复位一次。
+2. USB 转 TTL 模块（**3.3V**）接 40 针树莓派接口：模块 RXD ← 37 脚，模块 TXD → 35 脚，GND ↔ 39 脚。不要接模块的 VCC，离 2、4 脚（5V）远一点。
 3. 综合和下载（在仓库根目录，Vivado 要在 PATH 里）：
    ```bat
    fpga\build.bat 3 80
