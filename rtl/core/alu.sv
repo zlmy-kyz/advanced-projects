@@ -8,14 +8,14 @@ module alu import rv_pkg::*; (
   output logic        taken
 );
   logic [31:0] ash, bx, lb, sr, sin, sll;
-  logic        co, eq, lt;
+  logic        eq, lt;
   always_comb case (op.sh)
     2'd0: ash = a; 2'd1: ash = {a[30:0], 1'b0}; 2'd2: ash = {a[29:0], 2'b0}; default: ash = {a[28:0], 3'b0};
   endcase
   assign bx = b ^ {32{op.sub}};
-  assign {co, sum} = {1'b0, ash} + {1'b0, bx} + 33'(op.sub);
+  assign sum = ash + bx + 32'(op.sub);
   assign eq = a == b;
-  assign lt = (a[31] ^ b[31]) ? (op.uns ? b[31] : a[31]) : ~co;
+  assign lt = {a[31] ^ ~op.uns, a[30:0]} < {b[31] ^ ~op.uns, b[30:0]};     // 有符号比较 = 符号位取反以后的无符号比较
   assign taken = f3[0] ^ (f3[2] ? lt : eq);
 
   assign lb = (op.onehot ? (32'd1 << b[4:0]) : b) ^ {32{op.invb}};

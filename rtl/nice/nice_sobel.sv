@@ -113,21 +113,26 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   logic         calc;                              // 正在读的是第三行，边读边算
   logic [31:0]  nz, cycc;
   logic [3:0]   drain;
-  logic         bad;
+  logic         bad, bad_q;
   assign busy = st != S_IDLE;
   assign wc   = CA'(w >> 2);
   logic [31:0] e_src, e_dst;
+  logic [19:0] p_wh, p_r, p_r1;                    // 宽*高、行*宽、(行-1)*宽
   logic [16:0] rsum;
   assign rsum = {1'b0, row} + {1'b0, last};        // S_CHECK 时 last 里是行数
   always_ff @(posedge clk) begin                   // 检查参数，打一拍
-    e_src <= src + 32'({10'd0, w[9:0]} * {10'd0, h[9:0]});
-    e_dst <= dst + 32'({10'd0, w[9:0]} * {10'd0, h[9:0]});
+    p_wh  <= {10'd0, w[9:0]} * {10'd0, h[9:0]};
+    p_r   <= {10'd0, row[9:0]} * {10'd0, w[9:0]};
+    p_r1  <= p_r - 20'(w[9:0]);
+    e_src <= src + 32'(p_wh);
+    e_dst <= dst + 32'(p_wh);
+    bad_q <= bad;
   end
   assign bad = w < 16'd4 || w > 16'(MAXW) || w[1:0] != 0 || h == 0 || h > 16'd1023 || src[1:0] != 0 || dst[1:0] != 0
             || src[31:RAM_AW] != RAM_BASE[31:RAM_AW] || dst[31:RAM_AW] != RAM_BASE[31:RAM_AW]
             || e_src > RAM_BASE + (32'd1 << RAM_AW) || e_dst > RAM_BASE + (32'd1 << RAM_AW)
             || rsum > {1'b0, h};
-  logic [1:0]  chk;
+  logic [2:0]  chk;
 
   // 读行缓冲：3 行，每行 MAXW/4 个字
   logic [2:0][31:0] lq;
@@ -227,21 +232,21 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
       if (run_pop) run_done <= 1'b0;
       case (st)
         S_IDLE: if (acc && fn == 3'd3) begin
-          st <= S_CHECK; chk <= 2'd2; cycc <= 32'd1; nz <= '0;
+          st <= S_CHECK; chk <= 3'd4; cycc <= 32'd1; nz <= '0;
           run_rsp.t <= nice_req_itag;
           row  <= |nice_req_rs1[31:16] ? 16'hFFFF : nice_req_rs1[15:0];
           last <= |nice_req_rs2[31:16] ? 16'hFFFF : nice_req_rs2[15:0];
         end
         S_CHECK: begin
-          chk <= chk - 2'd1;
+          chk <= chk - 3'd1;
           if (chk == 0) begin
-            if (bad) begin nz <= '1; st <= S_DONE; end
+            if (bad_q) begin nz <= '1; st <= S_DONE; end
             else if (last == 0) st <= S_DONE;
             else st <= S_ROW;
             last <= row + last;
             lrow <= row == 0 ? 16'd0 : row - 16'd1; lb <= 2'd0;
-            rptr <= src + (row == 0 ? 32'd0 : 32'({10'd0, row[9:0] - 10'd1} * {10'd0, w[9:0]}));
-            wptr <= dst + 32'({10'd0, row[9:0]} * {10'd0, w[9:0]});
+            rptr <= src + (row == 0 ? 32'd0 : 32'(p_r1));
+            wptr <= dst + 32'(p_r);
           end
         end
         S_ROW: begin                                // 开始一个输出行

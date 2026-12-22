@@ -76,6 +76,16 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   end
   logic    [3:0] tp;
   bpmeta_t [3:0] tm;
+  // 按 bank 预译码：分支、jal、jalr、是不是调用、是不是返回
+  logic [3:0] pbr, pjal, pjalr, plk, prt, ptk;
+  always_comb for (int b = 0; b < 4; b++) begin
+    pbr[b]   = im_rdata[b][6:0] == 7'b1100011;
+    pjal[b]  = im_rdata[b][6:0] == 7'b1101111;
+    pjalr[b] = im_rdata[b][6:0] == 7'b1100111;
+    plk[b]   = im_rdata[b][11:7] == 5'd1 || im_rdata[b][11:7] == 5'd5;
+    prt[b]   = im_rdata[b][19:15] == 5'd1 || im_rdata[b][19:15] == 5'd5;
+    ptk[b]   = pjal[b] | pjalr[b] | (pbr[b] & tp[b]);
+  end
   bpu_tage u_tage (.clk, .pc(pc0), .hist(hist0), .pred(tp), .meta(tm), .upd);
 
   // ================= F2 =================
@@ -84,7 +94,7 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [31:0]       pc2p16;
   hist_t             hist2;
   nlp_t              n2;
-  logic [3:0]        tp2;
+  logic [3:0]        jalr2, tk2, lk2, rt2;
   bpmeta_t [3:0]     tm2;
   logic              fault2;
   logic [NLPW+NLPT-1:0] key2;
@@ -98,12 +108,14 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     for (int i = 0; i < 4; i++) begin
       pcs2[i] <= {pc1[31:2] + 30'(i), 2'b00};
       ins2[i] <= im_rdata[2'(pc1[3:2] + 2'(i))];
-      tp2[i]  <= tp[2'(pc1[3:2] + 2'(i))];
+      jalr2[i] <= pjalr[2'(pc1[3:2] + 2'(i))];
+      tk2[i]  <= ptk[2'(pc1[3:2] + 2'(i))];
+      lk2[i]  <= plk[2'(pc1[3:2] + 2'(i))] && !pbr[2'(pc1[3:2] + 2'(i))];
+      rt2[i]  <= prt[2'(pc1[3:2] + 2'(i))] && pjalr[2'(pc1[3:2] + 2'(i))] && !plk[2'(pc1[3:2] + 2'(i))];
       tm2[i]  <= tm[2'(pc1[3:2] + 2'(i))];
     end
   end
 
-  logic [3:0]        br2, jal2, jalr2, tk2;
   logic [3:0][31:0]  tgt2, imm2;
   logic [RASW-1:0]   ras_p;
   logic [31:0]       ras [0:(1<<RASW)-1];
@@ -113,27 +125,32 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [31:0]       ftgt;
   logic              link2, ret2;
   logic [2:0]        num2;
+  logic [3:0]        same;                      // 每个位置的目标和 NLP 猜的一样
+  // a + b == k，不用算出和：每一位只看相邻两位
+  function automatic logic sum_eq(input logic [31:0] a, input logic [31:0] b, input logic [31:0] k);
+    logic [31:0] x, c;
+    x = a ^ b ^ k;
+    c = {(a[30:0] & b[30:0]) | ((a[30:0] | b[30:0]) & ~k[30:0]), 1'b0};
+    sum_eq = x == c;
+  endfunction
   assign ras_top = ras[RASW'(ras_p - 1'b1)];
   always_comb begin
     for (int i = 0; i < 4; i++) begin
-      br2[i]   = ins2[i][6:0] == 7'b1100011;
-      jal2[i]  = ins2[i][6:0] == 7'b1101111;
-      jalr2[i] = ins2[i][6:0] == 7'b1100111;
       if (ins2[i][2])                          // jal / auipc（分支的 [2] 是 0）
         imm2[i] = ins2[i][3] ? {{12{ins2[i][31]}}, ins2[i][19:12], ins2[i][20], ins2[i][30:21], 1'b0} : {ins2[i][31:12], 12'd0};
       else
         imm2[i] = {{20{ins2[i][31]}}, ins2[i][7], ins2[i][30:25], ins2[i][11:8], 1'b0};
       tgt2[i]  = pcs2[i] + imm2[i];
-      tk2[i]   = jal2[i] | jalr2[i] | (br2[i] & tp2[i]);
+      same[i]  = rt2[i] ? ras_top[31:2] == n2.tgt[31:2] : jalr2[i] ? 1'b1 : sum_eq(pcs2[i], imm2[i], n2.tgt);
     end
     any2 = |tk2 && !fault2;
     s2   = tk2[0] ? 2'd0 : tk2[1] ? 2'd1 : tk2[2] ? 2'd2 : 2'd3;
-    link2 = (jal2[s2] | jalr2[s2]) && (ins2[s2][11:7] == 5'd1 || ins2[s2][11:7] == 5'd5);
-    ret2  = jalr2[s2] && !link2 && (ins2[s2][19:15] == 5'd1 || ins2[s2][19:15] == 5'd5);
+    link2 = lk2[s2];
+    ret2  = rt2[s2];
     ftgt  = !jalr2[s2] ? tgt2[s2] : ret2 ? ras_top : (n2.hit && n2.slot == s2) ? n2.tgt : pc2p16;
     npc2  = any2 ? ftgt : pc2p16;
     num2  = fault2 ? 3'd1 : any2 ? {1'b0, s2} + 3'd1 : 3'd4;
-    ovr   = v2 && ((any2 != n2.hit) || (any2 && (s2 != n2.slot || ftgt != n2.tgt)));
+    ovr   = v2 && (any2 ? !(n2.hit && s2 == n2.slot && same[n2.slot]) : n2.hit);
     hist2n = any2 ? hist_push(hist2, pcs2[s2], ftgt) : hist2;
   end
 
