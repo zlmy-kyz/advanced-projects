@@ -29,24 +29,10 @@ package rv_pkg;
   function automatic int hlen(input int t);  // 每张表看多长的历史
     case (t) 0: hlen = 8; 1: hlen = 24; default: hlen = 60; endcase
   endfunction
-  // 把 n 位历史折叠成 w 位
-  function automatic logic [15:0] fold(input hist_t h, input int n, input int w);
-    logic [15:0] r;
-    r = '0;
-    for (int i = 0; i < HISTW; i++) if (i < n) r[i % w] = r[i % w] ^ h[i];
-    fold = r;
-  endfunction
-  // blk = 指令地址 [31:4]
-  function automatic logic [TIDX-1:0] tage_idx(input int t, input logic [27:0] blk, input hist_t h);
-    logic [15:0] f;
-    f = fold(h, hlen(t), TIDX);
-    tage_idx = blk[TIDX-1:0] ^ TIDX'(blk >> (TIDX - t)) ^ f[TIDX-1:0];
-  endfunction
-  function automatic logic [TTAG-1:0] tage_tag(input int t, input logic [27:0] blk, input hist_t h);
-    logic [15:0] f, g;
-    f = fold(h, hlen(t), TTAG);
-    g = fold(h, hlen(t), TTAG - 1);
-    tage_tag = blk[TTAG-1:0] ^ f[TTAG-1:0] ^ {g[TTAG-2:0], 1'b0};
+  // 把 n 位历史折叠成 w 位时，结果的第 b 位要异或哪些历史位（编译期常量）
+  function automatic hist_t fold_mask(input int n, input int w, input int b);
+    fold_mask = '0;
+    for (int i = 0; i < HISTW; i++) if (i < n && i % w == b) fold_mask[i] = 1'b1;
   endfunction
   // 跳转一次，历史左移 2 位，混入分支地址和目标地址
   function automatic hist_t hist_push(input hist_t h, input logic [31:0] pc, input logic [31:0] tgt);

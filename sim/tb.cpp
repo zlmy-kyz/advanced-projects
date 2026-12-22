@@ -5,9 +5,7 @@
 #include "Vsoc_soc.h"
 #include "Vsoc_tcm.h"
 #include "Vsoc_tcm_bank.h"
-#include "Vsoc_tcm_bank__IB1.h"
-#include "Vsoc_tcm_bank__IB2.h"
-#include "Vsoc_tcm_bank__IB3.h"
+#include "tcm_banks.h"                           // sim/build.sh 生成：各个 bank 的类名随 Verilator 版本变
 #include "verilated.h"
 #ifdef TRACE
 #include "verilated_vcd_c.h"

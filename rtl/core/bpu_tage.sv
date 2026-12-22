@@ -42,9 +42,8 @@ module bpu_tage import rv_pkg::*; (
 
   logic [TIDX-1:0] widx [TNT];
   logic [TTAG-1:0] wtag [TNT];
-  always_comb for (int t = 0; t < TNT; t++) begin
-    widx[t] = tage_idx(t, ublk, u.hist);
-    wtag[t] = tage_tag(t, ublk, u.hist);
+  for (genvar t = 0; t < TNT; t++) begin : g_wh
+    tage_hash #(.T(t)) u_h (.blk(ublk), .hist(u.hist), .idx(widx[t]), .tag(wtag[t]));
   end
 
   for (genvar b = 0; b < 4; b++) begin : g_bank
@@ -67,17 +66,17 @@ module bpu_tage import rv_pkg::*; (
       (* ram_style = "block" *) logic [TTAG+2:0] tab [0:(1<<TIDX)-1];
       (* ram_style = "distributed" *) logic ub [0:(1<<TIDX)-1];
       logic [TTAG+2:0] q;
-      logic [TTAG-1:0] tag_q;
+      logic [TTAG-1:0] tag_q, rtag;
       logic [TIDX-1:0] ridx;
       logic            u_q;
-      assign ridx = tage_idx(t, blk, hist);
+      tage_hash #(.T(t)) u_h (.blk, .hist, .idx(ridx), .tag(rtag));
       initial for (int i = 0; i < (1<<TIDX); i++) begin tab[i] = '0; ub[i] = 1'b0; end
       always_ff @(posedge clk) begin
         q <= tab[ridx];
         if (sel && (we_ctr[t] || alloc[t])) tab[widx[t]] <= {wtag[t], alloc[t] ? (u.taken ? 3'b000 : 3'b111) : nctr};
       end
       always_ff @(posedge clk) begin
-        tag_q <= tage_tag(t, blk, hist);
+        tag_q <= rtag;
         u_q   <= ub[ridx];
         if (sel && we_u[t]) ub[widx[t]] <= new_u[t];
       end
@@ -100,4 +99,29 @@ module bpu_tage import rv_pkg::*; (
       end
     end
   end
+endmodule
+
+// 第 T 张表的下标和标签：指令地址和不同长度的历史异或。blk = 指令地址 [31:4]
+module tage_hash import rv_pkg::*; #(parameter int T = 0) (
+  input  logic [27:0]     blk,
+  input  hist_t           hist,
+  output logic [TIDX-1:0] idx,
+  output logic [TTAG-1:0] tag
+);
+  localparam int N = hlen(T);
+  logic [TIDX-1:0] fi, bi;
+  logic [TTAG-1:0] f1, f2;
+  for (genvar b = 0; b < TIDX; b++) begin : g_i
+    localparam hist_t M = fold_mask(N, TIDX, b);
+    assign fi[b] = ^(hist & M);
+    assign bi[b] = blk[TIDX - T + b];
+  end
+  for (genvar b = 0; b < TTAG; b++) begin : g_t
+    localparam hist_t M1 = fold_mask(N, TTAG, b);
+    localparam hist_t M2 = b == 0 ? '0 : fold_mask(N, TTAG - 1, b - 1);
+    assign f1[b] = ^(hist & M1);
+    assign f2[b] = ^(hist & M2);
+  end
+  assign idx = blk[TIDX-1:0] ^ bi ^ fi;
+  assign tag = blk[TTAG-1:0] ^ f1 ^ f2;
 endmodule

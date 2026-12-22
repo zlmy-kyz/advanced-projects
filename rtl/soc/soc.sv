@@ -4,7 +4,6 @@
 module soc import rv_pkg::*; #(
   parameter logic [31:0] CLK_HZ   = 100_000_000,
   parameter int          BAUD     = 115200,
-  parameter              INIT     = "",
   parameter logic [31:0] RESET_PC = 32'h8003_F000
 ) (
   input  logic          clk, rst,
@@ -27,7 +26,7 @@ module soc import rv_pkg::*; #(
   logic [3:0]             dm_we;
   logic [RAM_AW-3:0]      dm_addr;
   logic [31:0]            dm_wdata, dm_rdata;
-  tcm #(.INIT(INIT)) u_ram (.*);
+  tcm u_ram (.*);
 
   logic                   bus_req, bus_we, bus_ack;
   logic [31:0]            bus_addr, bus_wdata, bus_rdata;
@@ -52,7 +51,7 @@ module soc import rv_pkg::*; #(
     .MASK({32'hFFFF_0000, 32'hFFFF_F000, 32'hFFFF_F000})) u_apb (
     .clk, .rst, .req(bus_req), .we(bus_we), .addr(bus_addr), .wdata(bus_wdata), .wstrb(bus_wstrb), .ack(bus_ack), .rdata(bus_rdata),
     .psel, .penable, .pwrite, .paddr, .pwdata, .pstrb, .pready, .prdata);
-  uart #(.DIV_RST(int'(CLK_HZ) / BAUD - 1)) u_uart (.clk, .rst, .psel(psel[0]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[0]), .prdata(prdata[0]),
+  uart #(.DIV_RST((int'(CLK_HZ) + BAUD / 2) / BAUD - 1)) u_uart (.clk, .rst, .psel(psel[0]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[0]), .prdata(prdata[0]),
     .rxd(uart_rxd), .txd(uart_txd), .irq(meip));
   gpio #(.CLK_HZ(CLK_HZ)) u_gpio (.clk, .rst, .psel(psel[1]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[1]), .prdata(prdata[1]), .btn, .sw, .led);
   clint u_clint (.clk, .rst, .psel(psel[2]), .penable, .pwrite, .paddr(paddr[15:0]), .pwdata, .pready(pready[2]), .prdata(prdata[2]), .msip, .mtip, .mtime);
