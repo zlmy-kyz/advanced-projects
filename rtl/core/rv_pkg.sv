@@ -105,6 +105,7 @@ package rv_pkg;
     logic [4:0]  rd, rs1, rs2;
     logic        rd_we, use1, use2, b_imm;
     logic        is_alu, is_br, is_jal, is_jalr, is_load, is_store, is_mul, is_div, is_nice, is_sys;
+    logic        la, lb;                     // rs1 / rs2 可以晚取（到 E3 才用）
     logic        exc;
     logic [5:0]  cause;                      // [5] = 中断
     logic [2:0]  f3;

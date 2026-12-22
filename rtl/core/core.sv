@@ -90,8 +90,9 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
 
   // ============================================================ 取指
   logic [W-1:0]        id_v;
+  logic [W:0]          kiss;                  // 独热：这拍发射了 k 条
+  logic [W:0][CW-1:0]  tk_k;                  // 如果发射 k 条，从前端拿走几条
   uop_t [W-1:0]        id_u;
-  logic [CW-1:0]       id_take;
   logic [PKTW-1:0]     fq_ra1, fq_ra2;
   ftq_t                fq1, fq2, fq3;
   logic                redir_fix, nlp_we;
@@ -105,7 +106,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     .clk, .rst, .im_addr, .im_rdata,
     .redir_v(rd3_v | rd1_v), .redir_pc(rd3_v ? rd3_pc : rd1_pc), .redir_fix, .redir_hist, .redir_ras,
     .ftq_ra0(fq_ra1), .ftq_ra1(fq_ra2), .ftq_rd0(fq1), .ftq_rd1(fq2),
-    .upd, .nlp_we, .nlp_wkey, .nlp_wslot, .nlp_wtgt, .id_v, .id_u, .id_take);
+    .upd, .nlp_we, .nlp_wkey, .nlp_wslot, .nlp_wtgt, .id_v, .id_u, .kiss, .tk_k);
 
   // ============================================================ 发射窗口
   // W 条已经译码的指令。先按"窗口里有几条"（寄存器，早）把窗口和前端的指令接成一排，
@@ -113,11 +114,9 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic                irq, sys_fly, sys_w, sys_q;     // sys_w：CSR 指令在 WB
   logic [5:0]          irq_cause;
   logic [CW-1:0]       nwin;                  // 窗口里有几条
-  logic [CW:0]         nid;
   uop_t [2*W-1:0]      ext, exq;
   logic                conv;                  // 把下一条指令换成中断
-  logic [W:0]          kiss;                  // 独热：这拍发射了 k 条
-  logic [W:0][CW-1:0]  nw_k, tk_k;
+  logic [W:0][CW-1:0]  nw_k;
   logic [W:0][W-1:0]   wv_k;
   function automatic uop_t to_irq(input uop_t u, input logic [5:0] cause);
     to_irq = '0;
@@ -130,13 +129,14 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   typedef struct packed {
     logic [W-1:0] mg, m1, m2, m3, m4;          // 同组、E1、E2、E3、WB
     logic         any;                         // m1..m4 有一个命中（不用读寄存器堆）
-    logic         bs;                          // 在等长指令写回
+    logic         ne;                          // 除 E1 以外的来源里，有 IS 末尾拿不到的（同组、等长指令、上一拍的乘法或晚期 ALU）
+    logic         nl;                          // 连 E2 末尾也拿不到（等长指令）
   } src_t;
   src_t [W-1:0][1:0]   sr;                    // 窗口里每条指令两个源操作数
   logic [W-1:0]        wawq;                  // 目的寄存器还有长指令没写回
   logic [2*W-1:0][1:0][2*W-1:0] sx;
   logic [2*W-1:0][1:0][W-1:0]   s1x, s2x, s3x;
-  logic [2*W-1:0][1:0]          bsx;
+  logic [2*W-1:0][1:0]          nlx, nex;
   logic [2*W-1:0]               wawx;
   logic [W-1:0]         w1, w2, w3, w4;       // 各级要写寄存器的口
   logic [NTAG-1:0]      ot_v, ot_we, ot_nice; // 长指令跟踪表
@@ -166,7 +166,10 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
           s2x[p][s][i] = mb[i] && !(|(mb >> (i + 1))) && !(|mx) && !(|ma);
           s3x[p][s][i] = mc[i] && !(|(mc >> (i + 1))) && !(|mx) && !(|ma) && !(|mb);
         end
-        bsx[p][s] = wait_long(rs);
+        nlx[p][s] = wait_long(rs);
+        for (int i = 0; i < W; i++) if ((s1x[p][s][i] && e1[i].lng) || (s2x[p][s][i] && e2[i].lng)) nlx[p][s] = 1'b1;
+        nex[p][s] = nlx[p][s];
+        for (int i = 0; i < W; i++) if (s1x[p][s][i] && e1[i].n2) nex[p][s] = 1'b1;
       end
       wawx[p] = wait_long(ext[p].rd);
       for (int q = 0; q < p; q++) if (is_long(ext[q]) && ext[q].rd == ext[p].rd) wawx[p] = 1'b1;
@@ -186,15 +189,13 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
           end
           sr[j][s].m2 <= s1x[j + k][s]; sr[j][s].m3 <= s2x[j + k][s]; sr[j][s].m4 <= s3x[j + k][s];
           sr[j][s].any <= |(sx[j + k][s] & ((2*W)'(1) << k) - 1'b1) || |s1x[j + k][s] || |s2x[j + k][s] || |s3x[j + k][s];
-          sr[j][s].bs <= bsx[j + k][s];
+          sr[j][s].nl <= nlx[j + k][s];
+          sr[j][s].ne <= nex[j + k][s] || |(sx[j + k][s] >> k);
         end
       end
     end
   assign conv = irq && !sys_fly && !sys_q && !(win_v[0] && win[0].is_sys);
   always_comb begin
-    logic [CW:0] av;
-    nid = '0;
-    for (int i = 0; i < W; i++) nid = nid + (CW+1)'(id_v[i]);
     for (int p = 0; p < 2*W; p++) begin
       ext[p] = id_u[W-1];
       for (int n = 0; n <= W; n++) if (nwin == CW'(n)) begin
@@ -203,17 +204,17 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       end
       exq[p] = conv ? to_irq(ext[p], irq_cause) : ext[p];
     end
-    for (int k = 0; k <= W; k++) begin
-      av      = (CW+1)'(nwin) + nid - (CW+1)'(k);          // 发射 k 条以后一共还有几条
-      nw_k[k] = av > (CW+1)'(W) ? CW'(W) : av[CW-1:0];
-      tk_k[k] = CW'(nw_k[k] + CW'(k) - nwin);
-      for (int j = 0; j < W; j++) wv_k[k][j] = nw_k[k] > CW'(j);
+    for (int k = 0; k <= W; k++) begin                      // 假设发射 k 条
+      tk_k[k] = '0; nw_k[k] = '0; wv_k[k] = '0;
+      for (int n = 0; n <= W; n++) if (nwin == CW'(n) && k <= n) begin
+        for (int t = 1; t <= W; t++) if (id_v[t-1] && t <= W - n + k) tk_k[k] = CW'(t);          // id_v 总是从 0 开始连续
+        for (int j = 0; j < W; j++) wv_k[k][j] = j < n - k || (j - (n - k) < W && id_v[j - (n - k) < 0 ? 0 : j - (n - k)]);
+      end
+      for (int j = 0; j < W; j++) if (wv_k[k][j]) nw_k[k] = CW'(j + 1);
     end
     kiss[0] = !issue[0];
     for (int k = 1; k < W; k++) kiss[k] = issue[k-1] && !issue[k];
     kiss[W] = issue[W-1];
-    id_take = '0;
-    for (int k = 0; k <= W; k++) if (kiss[k]) id_take = id_take | tk_k[k];
   end
   always_ff @(posedge clk) begin
     if (rst || rd1_v || rd3_v) begin win_v <= '0; nwin <= '0; end
@@ -251,12 +252,12 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       for (int s = 0; s < 2; s++) begin
         m = sr[i][s];
         // eok：IS 末尾就能拿到；lok：最晚到 E2 末尾能拿到
-        eok[s] = !m.bs && !(|m.mg); lok[s] = !m.bs;
+        eok[s] = !m.ne; lok[s] = !m.nl;
         val[s] = m.any ? '0 : rf_rd[2*i+s];
         sld = 1'b0;
         for (int j = 0; j < W; j++) begin
-          if ((m.m1[j] && e1[j].n1) || (m.m2[j] && e2[j].n2) || (m.m3[j] && e3[j].lng)) eok[s] = 1'b0;
-          if ((m.m1[j] && e1[j].lng) || (m.m2[j] && e2[j].lng) || (m.m3[j] && e3[j].lng) || (m.mg[j] && !gl_ok[j])) lok[s] = 1'b0;
+          if (m.m1[j] && e1[j].n1) eok[s] = 1'b0;
+          if ((m.m1[j] && e1[j].lng) || (m.mg[j] && !gl_ok[j])) lok[s] = 1'b0;
           val[s] = val[s] | ({32{m.m2[j] & ~e2[j].u.is_load}} & e2[j].r) | ({32{m.m4[j]}} & wb_d[j]);
           sld = sld | (m.m2[j] & e2[j].u.is_load);
         end
@@ -266,8 +267,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       end
 
       ok = win_v[i] && !stop && !sys_fly && !wawq[i];
-      if (!(eok[0] || (lok[0] && (u.is_alu || u.is_br || is_long(u))))) ok = 1'b0;
-      if (!(eok[1] || (lok[1] && (u.is_alu || u.is_br || is_long(u) || u.is_store)))) ok = 1'b0;
+      if (!(eok[0] || (lok[0] && u.la)) || !(eok[1] || (lok[1] && u.lb))) ok = 1'b0;
       if (is_mem(u) && (u_mem || u_long || nice_out)) ok = 1'b0;
       if (u.is_store && !sb_room) ok = 1'b0;
       if (u.is_mul && u_mul) ok = 1'b0;

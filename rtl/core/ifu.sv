@@ -24,7 +24,8 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   // 送给发射窗口（已经译码）
   output logic [W-1:0]            id_v,
   output uop_t [W-1:0]            id_u,
-  input  logic [CW-1:0]           id_take
+  input  logic [W:0]              kiss,           // 独热：后端这拍发射了几条
+  input  logic [W:0][CW-1:0]      tk_k            // 对应拿走几条
 );
   typedef struct packed { logic hit; logic [1:0] slot; logic [31:0] tgt; } nlp_t;
 
@@ -94,7 +95,7 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [31:0]       pc2p16;
   hist_t             hist2;
   nlp_t              n2;
-  logic [3:0]        jalr2, tk2, lk2, rt2;
+  logic [3:0]        jalr2, tk2, lk2, rt2, end2;    // end2：包在这一条结束（跳转，或者取指地址越界）
   bpmeta_t [3:0]     tm2;
   logic              fault2;
   logic [NLPW+NLPT-1:0] key2;
@@ -110,6 +111,7 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       ins2[i] <= im_rdata[2'(pc1[3:2] + 2'(i))];
       jalr2[i] <= pjalr[2'(pc1[3:2] + 2'(i))];
       tk2[i]  <= ptk[2'(pc1[3:2] + 2'(i))];
+      end2[i] <= ptk[2'(pc1[3:2] + 2'(i))] || pc1[31:RAM_AW] != RAM_BASE[31:RAM_AW];
       lk2[i]  <= plk[2'(pc1[3:2] + 2'(i))] && !pbr[2'(pc1[3:2] + 2'(i))];
       rt2[i]  <= prt[2'(pc1[3:2] + 2'(i))] && pjalr[2'(pc1[3:2] + 2'(i))] && !plk[2'(pc1[3:2] + 2'(i))];
       tm2[i]  <= tm[2'(pc1[3:2] + 2'(i))];
@@ -194,6 +196,8 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [FBW-1:0]     head, tail;
   logic [FBW:0]       occ;
   logic               empty;                    // occ == 0，单独存一位
+  logic [W-1:0]       occ_ge;                   // occ > i
+  logic [3:0][FBW-3:0] rap;                     // 每个 bank 的读地址
   always_comb for (int i = 0; i < 4; i++)
     e2[i] = '{pc: pcs2[i], insn: ins2[i], tgt: tgt2[i], pred: tk2[i], meta: tm2[i], pkt: pkt2, fault: fault2};
 
@@ -204,31 +208,41 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   uop_t [3:0] rq;                             // 每个 bank 从头指针往后读到的那一项
   for (genvar b = 0; b < 4; b++) begin : g_fb
     (* ram_style = "distributed" *) uop_t mem [0:FB_N/4-1];
-    logic [1:0] ws, rs;
-    logic [FBW-1:0] wa, ra;
+    logic [1:0] ws;
+    logic [FBW-1:0] wa;
     assign ws = 2'(b) - tail[1:0];            // 这个 bank 存包里的第几条
-    assign rs = 2'(b) - head[1:0];
     assign wa = tail + FBW'(ws);
-    assign ra = head + FBW'(rs);
     always_ff @(posedge clk) if (v2) mem[wa[FBW-1:2]] <= u2[ws];
-    assign rq[b] = mem[ra[FBW-1:2]];
+    assign rq[b] = mem[rap[b]];
   end
   always_comb for (int i = 0; i < W; i++) begin
     if (!empty) begin
-      id_v[i] = occ > (FBW+1)'(i);
+      id_v[i] = occ_ge[i];
       id_u[i] = rq[2'(head[1:0] + 2'(i))];
     end else begin
-      id_v[i] = v2 && num2 > 3'(i);
+      id_v[i] = v2 && !(|(end2 & ((4'd1 << i) - 4'd1)));
       id_u[i] = u2[i];
     end
   end
+  // 拿走几条要等后端的发射结果（晚），所以先对每种可能各算一份，最后选
+  logic [FBW:0]            occ_in;
+  logic [W:0][FBW-1:0]     hk;
+  logic [W:0][FBW:0]       ok;
+  always_comb begin
+    occ_in = occ + (v2 ? (FBW+1)'(num2) : '0);
+    for (int k = 0; k <= W; k++) begin hk[k] = head + FBW'(tk_k[k]); ok[k] = occ_in - (FBW+1)'(tk_k[k]); end
+  end
   always_ff @(posedge clk) begin
-    if (rst || redir_v) begin head <= '0; tail <= '0; occ <= '0; empty <= 1'b1; end
+    if (rst || redir_v) begin head <= '0; tail <= '0; occ <= '0; empty <= 1'b1; occ_ge <= '0; rap <= '0; end
     else begin
-      head <= head + FBW'(id_take);
       tail <= tail + (v2 ? FBW'(num2) : '0);
-      occ  <= occ + (v2 ? (FBW+1)'(num2) : '0) - (FBW+1)'(id_take);
-      empty <= occ + (v2 ? (FBW+1)'(num2) : '0) == (FBW+1)'(id_take);
+      for (int k = 0; k <= W; k++) if (kiss[k]) begin
+        head  <= hk[k];
+        occ   <= ok[k];
+        empty <= ok[k] == 0;
+        for (int i = 0; i < W; i++) occ_ge[i] <= ok[k] > (FBW+1)'(i);
+        for (int b = 0; b < 4; b++) rap[b] <= hk[k][FBW-1:2] + (FBW-2)'(2'(b) < hk[k][1:0]);
+      end
     end
   end
   assign go = ({1'b0, occ} + (v1 ? 6'd4 : 6'd0) + (v2 ? 6'd4 : 6'd0)) <= 6'(FB_N - 4);

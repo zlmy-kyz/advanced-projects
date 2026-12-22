@@ -125,5 +125,7 @@ module decoder import rv_pkg::*; (
     if (rd == 0) u.rd_we = 0;
     if (!u.use1) u.rs1 = '0;
     if (!u.use2) u.rs2 = '0;
+    u.la = u.is_alu || u.is_br || u.is_div || u.is_nice;
+    u.lb = u.la || u.is_store;
   end
 endmodule
