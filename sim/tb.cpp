@@ -26,10 +26,10 @@ struct Bits { const uint32_t* w; uint32_t get(int lo, int n) const { uint64_t v 
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
-  std::string elf, rxf, vcd; uint64_t maxc = 200000000; bool quiet = false, nocheck = false, boot = false, stat = false; int rxgap = 0; std::string expect;
+  std::string elf, rxf, vcd; uint64_t maxc = 200000000; int watch = -1; bool stopff = false, quiet = false, nocheck = false, boot = false, stat = false; int rxgap = 0; std::string expect;
   for (int i = 1; i < argc; i++) { std::string a = argv[i];
     if (a == "--max") maxc = strtoull(argv[++i], 0, 0); else if (a == "--rx") rxf = argv[++i]; else if (a == "--vcd") vcd = argv[++i]; else if (a == "-q") quiet = true;
-    else if (a == "--nocheck") nocheck = true; else if (a == "--boot") boot = true; else if (a == "--stat") stat = true; else elf = a; }
+    else if (a == "--nocheck") nocheck = true; else if (a == "--boot") boot = true; else if (a == "--stat") stat = true; else if (a == "--stop-fetch-fault") stopff = true; else if (a == "--watch") watch = atoi(argv[++i]); else elf = a; }
   auto ctx = std::make_unique<VerilatedContext>(); auto dut = std::make_unique<Vsoc>(ctx.get());
   Iss iss(256 << 10); NiceModel nm; iss.nice = [&](Iss& s, Commit& c, uint32_t i, uint32_t a, uint32_t b, uint32_t& r) { return nm.exec(s, c, i, a, b, r); };
   Elf e; uint32_t tohost = 0;
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
   dut->clk = 0; dut->rst = 1; dut->uart_rxd = 1; dut->btn = 0; dut->sw = 0;
   uint64_t cyc = 0, ninst = 0, last = 0, t = 0; int code = -1; int tail = 0; bool fail = false;
   int txs = 0, txc = 0; uint8_t txb = 0; int rxs = 0, rxc = 4000; uint16_t rxsh = 0; uint64_t hist[ISSUE_W + 1]{};
-  std::deque<std::string> log; bool inject[32]{};
+  std::deque<std::string> log; bool inject[32]{}; std::deque<uint32_t> recent;                 // 最近 8 个 store 的地址：结束时可能还在写缓冲里
   auto err = [&](const std::string& m) { if (!fail) { for (auto& l : log) printf("%s\n", l.c_str()); printf("周期 %llu：%s\n", (unsigned long long)cyc, m.c_str()); } fail = true; };
   char b[400];
   const int TW = 1 + 32 + 32 + 1 + 5 + 32 + 1 + 1 + 32 + 32 + 4;
@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
       if (nocheck) { if (st && addr == tohost && wdata && tohost) code = wdata; continue; }
       Commit c = iss.step();
       snprintf(b, sizeof b, "  %llu [%d] pc=%08x insn=%08x %s x%u=%08x %s", (unsigned long long)cyc, i, pc, insn, we ? "写" : "  ", rd, data, st ? "store" : ""); log.push_back(b); if (log.size() > 24) log.pop_front();
+      if (we && (int)rd == watch) printf("%s\n", b);
       if (c.trap) { snprintf(b, sizeof b, "参考模型在 pc=%08x 发生异常 %u，RTL 却提交了 pc=%08x", c.pc, c.cause, pc); err(b); break; }
       if (c.pc != pc || c.insn != insn) { snprintf(b, sizeof b, "pc 不同：参考 %08x/%08x，RTL %08x/%08x", c.pc, c.insn, pc, insn); err(b); break; }
       if (c.rd_we != we || (we && c.rd != rd)) { snprintf(b, sizeof b, "pc=%08x 写寄存器不同：参考 we=%d x%u，RTL we=%d x%u", pc, c.rd_we, c.rd, we, rd); err(b); break; }
@@ -80,7 +81,7 @@ int main(int argc, char** argv) {
       if (we && !pend) { if (c.nondet) iss.x[rd] = data; else if (c.rd_data != data) { snprintf(b, sizeof b, "pc=%08x x%u 不同：参考 %08x，RTL %08x", pc, rd, c.rd_data, data); err(b); break; } }
       if (c.load && c.addr != addr) { snprintf(b, sizeof b, "pc=%08x load 地址不同：参考 %08x，RTL %08x", pc, c.addr, addr); err(b); break; }
       if (c.store != (bool)st) { err("store 标志不同"); break; }
-      if (st) { uint32_t m = 0; for (int k = 0; k < 4; k++) if (mask >> k & 1) m |= 0xffu << 8 * k;
+      if (st) { recent.push_back(addr & ~3u); if (recent.size() > 8) recent.pop_front(); uint32_t m = 0; for (int k = 0; k < 4; k++) if (mask >> k & 1) m |= 0xffu << 8 * k;
         if (c.addr != addr || c.wmask != mask || ((c.wdata ^ wdata) & m)) { snprintf(b, sizeof b, "pc=%08x store 不同：参考 [%08x]=%08x/%x，RTL [%08x]=%08x/%x", pc, c.addr, c.wdata, c.wmask, addr, wdata, mask); err(b); break; }
         if (tohost && addr == tohost && wdata) code = wdata; }
     }
@@ -91,13 +92,13 @@ int main(int argc, char** argv) {
     if (!nocheck && dut->trc_trap && !fail) { last = cyc; uint32_t ca = dut->trc_trap_cause, pc = dut->trc_trap_pc;
       if (ca & 32) { if (iss.pc != pc) { snprintf(b, sizeof b, "中断位置不同：参考 pc=%08x，RTL %08x", iss.pc, pc); err(b); } else iss.take_interrupt(0x80000000u | (ca & 31)); snprintf(b, sizeof b, "  %llu 中断 %u pc=%08x", (unsigned long long)cyc, ca & 31, pc); }
       else { Commit c = iss.step(); if (!c.trap || c.cause != ca || c.pc != pc) { snprintf(b, sizeof b, "异常不同：参考 trap=%d cause=%u pc=%08x，RTL cause=%u pc=%08x", c.trap, c.cause, c.pc, ca, pc); err(b); } snprintf(b, sizeof b, "  %llu 异常 %u pc=%08x", (unsigned long long)cyc, ca, pc); }
-      log.push_back(b); }
+      log.push_back(b); if (stopff && ca == 1) err("取指地址越界"); }
     hist[nc]++;
     if (code >= 0) tail++;
     if (cyc - last > 200000) err("20 万拍没有提交指令，卡死了");
     if (cyc > maxc) { if (rx.empty() && maxc) { err("超过周期上限"); } }
   }
-  if (!fail && !nocheck) for (uint32_t i = 0; i < 16384 && !fail; i++) { uint32_t w[4] = {BANK(0)[i], BANK(1)[i], BANK(2)[i], BANK(3)[i]}; for (int k = 0; k < 4; k++) { uint32_t r; memcpy(&r, &iss.ram[i * 16 + k * 4], 4); if (r != w[k]) { snprintf(b, sizeof b, "结束后 RAM 不同：[%08x] 参考 %08x，RTL %08x", 0x80000000u + i * 16 + k * 4, r, w[k]); err(b); break; } } }
+  if (!fail && !nocheck) for (uint32_t i = 0; i < 16384 && !fail; i++) { uint32_t w[4] = {BANK(0)[i], BANK(1)[i], BANK(2)[i], BANK(3)[i]}; for (int k = 0; k < 4; k++) { uint32_t r; memcpy(&r, &iss.ram[i * 16 + k * 4], 4); uint32_t ra = 0x80000000u + i * 16 + k * 4; if (r != w[k] && std::find(recent.begin(), recent.end(), ra) == recent.end()) { snprintf(b, sizeof b, "结束后 RAM 不同：[%08x] 参考 %08x，RTL %08x", ra, r, w[k]); err(b); break; } } }
 #ifdef TRACE
   if (tf) tf->close();
 #endif

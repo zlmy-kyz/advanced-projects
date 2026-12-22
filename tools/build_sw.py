@@ -15,20 +15,20 @@ def find_prefix():
     sys.exit("没有找到 RISC-V GCC。装好以后放进 PATH，或者设环境变量 RISCV_PREFIX；也可以直接用 sw/prebuilt/ 里编好的 .bin")
 
 MARCH = "rv32im_zicsr_zifencei_zba_zbb_zbs"
-BASE = ["-mabi=ilp32", "-mcmodel=medany", "-ffreestanding", "-fno-builtin-printf", "-nostdlib", "-static", "-Wall", "-fno-common"]
+BASE = ["-mabi=ilp32", "-mcmodel=medany", "-ffreestanding", "-fno-builtin-printf", "-nostdlib", "-static", "-Wl,--no-warn-rwx-segments", "-Wall", "-fno-common"]
 COMMON = ["sw/common/start.S", "sw/common/lib.c"]
-CM_OPT = ["-O3", "-funroll-all-loops", "-finline-limit=600", "-fno-tree-loop-distribute-patterns",
-          "-falign-functions=16", "-falign-jumps=8", "-falign-loops=8"]
+CM_OPT = ["-O3", "-funroll-all-loops", "-finline-limit=1000", "-mtune=sifive-7-series", "-fno-tree-vrp", "-fgcse-sm", "-fgcse-las",
+          "-fipa-pta", "--param=max-inline-insns-auto=200", "--param=max-average-unrolled-insns=200", "-fno-crossjumping", "-fno-tree-sink"]
 
 PROGRAMS = {
     "coremark":     dict(src=sorted(glob.glob(os.path.join(ROOT, "sw/coremark/src/*.c"))) + ["sw/coremark/core_portme.c"],
                          inc=["sw/coremark", "sw/coremark/src"], opt=CM_OPT, defs=["ITERATIONS=0"]),
     "coremark_sim": dict(src=sorted(glob.glob(os.path.join(ROOT, "sw/coremark/src/*.c"))) + ["sw/coremark/core_portme.c"],
-                         inc=["sw/coremark", "sw/coremark/src"], opt=CM_OPT, defs=["ITERATIONS=3"]),
+                         inc=["sw/coremark", "sw/coremark/src"], opt=CM_OPT, defs=["ITERATIONS=12"]),
 }
 for d in sorted(glob.glob(os.path.join(ROOT, "sw", "*", "main.c"))):
     n = os.path.basename(os.path.dirname(d))
-    PROGRAMS.setdefault(n, dict(src=sorted(glob.glob(os.path.join(os.path.dirname(d), "*.c")) + glob.glob(os.path.join(os.path.dirname(d), "*.S"))), opt=["-O2"]))
+    PROGRAMS.setdefault(n, dict(src=sorted(glob.glob(os.path.join(os.path.dirname(d), "*.c")) + glob.glob(os.path.join(os.path.dirname(d), "*.S"))), opt=["-Os"] if n == "bootloader" else ["-O2"]))
 
 def build(name, pfx, march=MARCH, opt=None, tag=""):
     p = PROGRAMS[name]; os.makedirs(OUT, exist_ok=True)

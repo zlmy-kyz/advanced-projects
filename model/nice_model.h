@@ -22,13 +22,15 @@ struct NiceModel {
   uint32_t run(Iss& s, uint32_t r0, uint32_t n) {
     uint64_t top = uint64_t(Iss::RAM_BASE) + s.ram.size(), sz = uint64_t(w) * h;
     if (w < 4 || w > MAXW || (w & 3) || !h || h > 1023 || (src & 3) || (dst & 3) || !s.in_ram(src) || !s.in_ram(dst) || src + sz > top || dst + sz > top || uint64_t(r0) + n > h) return ~0u;
-    uint32_t nz = 0; std::vector<uint8_t> line(w);
-    auto px = [&](int y, int x) { return int(s.ram[(src + y * w + x) & s.ram_mask]); };
+    // 读写顺序和硬件一样：第 y 行输出之前读到第 y+1 行，读过的行存在行缓冲里（原图和结果重叠时才看得出区别）
+    uint32_t nz = 0, next = r0 ? r0 - 1 : 0; std::vector<uint8_t> line(w), buf[3];
     for (uint32_t y = r0; y < r0 + n; y++) {
+      bool edge = y == 0 || y == h - 1;
+      for (; !edge && next <= y + 1; next++) { auto* p = &s.ram[(src + next * w) & s.ram_mask]; buf[next % 3].assign(p, p + w); }
       for (uint32_t x = 0; x < w; x++) {
         int g[2] = {0, 0};
-        if (y == 0 || y == h - 1 || x == 0 || x == w - 1) { line[x] = 0; continue; }
-        for (int q = 0; q < 2; q++) for (int i = 0; i < 9; i++) g[q] += k[q][i] * px(y + i / 3 - 1, x + i % 3 - 1);
+        if (edge || x == 0 || x == w - 1) { line[x] = 0; continue; }
+        for (int q = 0; q < 2; q++) for (int i = 0; i < 9; i++) g[q] += k[q][i] * buf[(y + i / 3 - 1) % 3][x + i % 3 - 1];
         int m = std::abs(g[0]) + std::abs(g[1]);
         line[x] = thr ? (m >= int(thr) ? 255 : 0) : std::min(m, 255); nz += line[x] != 0;
       }

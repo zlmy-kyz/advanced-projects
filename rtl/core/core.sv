@@ -480,7 +480,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [31:0]      div_a, div_b, div_y, mm_data;
   logic [ITAGW-1:0] div_tag, mm_tag, lwb_tag;
   logic [31:0]      lwb_d;
-  logic             lwb_wr;
+  logic             lwb_wr, div_pend;
   always_comb begin
     tag_new = '0; tag_free = 1'b0; n_ot = '0;
     for (int k = NTAG-1; k >= 0; k--) begin
@@ -501,7 +501,6 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     drained  = !(|v_e1) && !(|v_e2) && !(|v_e3) && !(|v_wb) && sb_n == 0 && n_ot == 0 && !lwb_v;
     mm_ok    = !mm_busy && sb_n == 0 && tag_free;
   end
-  logic div_pend;
   assign lwb_wr = lwb_v && !(v_wb[W-1] && wb_we[W-1]);
   always_ff @(posedge clk) begin
     if (rst) begin ot_v <= '0; busy <= '0; div_pend <= 1'b0; div_req <= 1'b0; ot_nice <= '0; ot_we <= '0; end

@@ -3,7 +3,7 @@
 #include "iss.h"
 #include <algorithm>
 #include <array>
-struct Op { uint32_t pc, npc; uint8_t rd, rs1, rs2; uint8_t k; bool late_b; };   // k: 0 alu 1 load 2 store 3 mul 4 div 5 br 6 jal 7 jalr 8 sys
+struct Op { uint32_t pc, npc; uint8_t rd, rs1, rs2; uint8_t k; bool late_b; int imm; };   // k: 0 alu 1 load 2 store 3 mul 4 div 5 br 6 jal 7 jalr 8 sys
 enum { ALU, LOAD, STORE, MUL, DIV, BR, JAL, JALR, SYS };
 
 struct Bp {                                  // BTB + 方向预测 + 返回地址栈
@@ -62,7 +62,7 @@ static uint64_t run(const std::vector<Op>& tr, const Cfg& c, uint64_t* br, uint6
   uint64_t r[32]{}; uint64_t cyc = 0; int used = 0, um = 0, ux = 0, ub = 0;      // 当前周期已用的发射口
   uint64_t fcyc = 0; int fcnt = 0; uint32_t fblk = ~0u; bool newgrp = true; std::vector<uint64_t> buf(16, 0); size_t bi = 0; uint64_t busy_div = 0;
   std::vector<uint64_t> rob(std::max(c.rob, 1), 0); uint64_t cc = 0; int cu = 0; std::vector<std::array<uint8_t, 4>> fu(1 << 16); std::vector<uint64_t> fut(1 << 16, 0);
-  uint64_t disp = 0; int du = 0; size_t n = 0; uint64_t st_ready = 0, half = 0, hb = 0, hm = 0;
+  const Op* m1 = nullptr; uint64_t disp = 0; int du = 0; size_t n = 0; uint64_t st_ready = 0, half = 0, hb = 0, hm = 0;
   auto slot = [&](uint64_t t) -> std::array<uint8_t, 4>& { size_t i = t & 0xffff; if (fut[i] != t) { fut[i] = t; fu[i] = {0, 0, 0, 0}; } return fu[i]; };
   for (const Op& o : tr) {
     if (&o - tr.data() == (long)tr.size() / 2) { half = cyc; hb = bp.br; hm = bp.miss; }
@@ -83,12 +83,15 @@ static uint64_t run(const std::vector<Op>& tr, const Cfg& c, uint64_t* br, uint6
       if (avail > cyc) { cyc = avail; used = um = ux = ub = 0; }
       bool mem = o.k == LOAD || o.k == STORE, br = o.k == BR || o.k == JAL || o.k == JALR; bool lateable = c.late && (o.k == ALU || o.k == BR);
       for (;;) {
-        bool fit = used < c.w && !(mem && um >= c.mem) && !((o.k == MUL || o.k == DIV) && ux) && !(br && ub >= c.nbr) && !(o.k == SYS && used) && cyc >= busy_div;
+        bool mb = false;                        // mem == 3：只有基址相同、偏移合适的才能成对
+        if (mem && c.mem == 3) { if (um >= 2) mb = true; else if (um == 1) { int d = std::abs(o.imm - m1->imm); bool sb = o.rs1 == m1->rs1;
+          mb = o.k == LOAD ? (m1->k == LOAD ? !(sb && d <= 12) : !(sb && d >= 4)) : m1->k == STORE; } }
+        bool fit = used < c.w && !mb && !(mem && c.mem < 3 && um >= c.mem) && !((o.k == MUL || o.k == DIV) && ux) && !(br && ub >= c.nbr) && !(o.k == SYS && used) && cyc >= busy_div;
         uint64_t need1 = cyc, need2 = cyc; if (lateable) need1 = need2 = cyc + 2; if (o.k == STORE && c.st_late) need2 = cyc + 2;
         if (fit && r[o.rs1] <= need1 && r[o.rs2] <= need2) break;
         cyc++; used = um = ux = ub = 0;
       }
-      issue = cyc; used++; um += mem; ux += o.k == MUL || o.k == DIV; ub += br;
+      issue = cyc; used++; if (mem && !um) m1 = &o; um += mem; ux += o.k == MUL || o.k == DIV; ub += br;
       bool late = lateable && (r[o.rs1] > cyc || r[o.rs2] > cyc);
       uint64_t done = cyc + (o.k == LOAD ? 2 : o.k == MUL ? c.mul_lat : o.k == DIV ? 20 : 1) + (late ? 2 : 0);
       if (o.k == DIV) busy_div = done; if (o.k == SYS) { cyc += 4; used = c.w; }
@@ -118,7 +121,7 @@ int main(int ac, char** av) {
     if (k.nondet && k.rd_we) s.x[k.rd] = (k.insn >> 20 & 0x80) ? 0 : n;
     if (k.load && k.mmio && k.rd_we) s.x[k.rd] = k.addr == 0x10000004 ? 6 : 0;
     if (k.store && k.addr == th && k.wdata) break; if (!on) continue;
-    uint32_t i = k.insn, op = i & 0x7f; Op o{k.pc, k.npc, uint8_t(i >> 7 & 31), uint8_t(i >> 15 & 31), uint8_t(i >> 20 & 31), ALU, false};
+    uint32_t i = k.insn, op = i & 0x7f; Op o{k.pc, k.npc, uint8_t(i >> 7 & 31), uint8_t(i >> 15 & 31), uint8_t(i >> 20 & 31), ALU, false, op == 0x23 ? (((int32_t)(i & 0xfe000000) >> 20) | int(i >> 7 & 31)) : (int32_t)i >> 20};
     switch (op) { case 0x03: o.k = LOAD; o.rs2 = 0; break; case 0x23: o.k = STORE; o.rd = 0; break; case 0x63: o.k = BR; o.rd = 0; break;
       case 0x6f: o.k = JAL; o.rs1 = o.rs2 = 0; break; case 0x67: o.k = JALR; o.rs2 = 0; break; case 0x37: case 0x17: o.rs1 = o.rs2 = 0; break; case 0x13: o.rs2 = 0; break;
       case 0x33: if (i >> 25 == 1) o.k = (i >> 14 & 1) ? DIV : MUL; break; case 0x73: o.k = SYS; break; }
@@ -158,8 +161,8 @@ int main(int ac, char** av) {
     {"双发 跳转多1拍",        2,1, 4,1,1,3, 1,3,1, 3,12,0,  0,0,2,1},
   };
   printf("%-28s %9s %6s %13s %9s\n", "结构", "周期/迭代", "IPC", "CoreMark/MHz", "误预测率");
-  Cfg R{"", 3,1, 4,0,0,3, 1,3,1, 3,12,0, 0,0,3,1}, R2 = R; R2.w = 2; Cfg R4 = R; R4.mem = 2;
-  struct { const char* n; Cfg c; Fe f; } rs[] = {
+  Cfg R{"", 3,1, 4,0,0,3, 1,3,1, 3,12,0, 0,0,3,1}, R2 = R; R2.w = 2; Cfg R4 = R; R4.mem = 2; Cfg Rb = R; Rb.nbr = 2; Cfg Rm = R; Rm.mul_lat = 2; Cfg Rw = R; Rw.w = 4; Cfg Ra = R4; Ra.nbr = 2; Cfg Rp = R; Rp.pen = 4; Cfg Rs = R; Rs.mem = 3; Cfg Rt = Rs; Rt.nbr = 2; Cfg Ru = Rt; Ru.w = 4; Cfg Rv = Rs; Rv.w = 2; Fe F0{256, {8, 24, 60}, 10, 9, 4, 16};
+  struct { const char* n; Cfg c; Fe f; } rs[] = {{"基准（现在的 RTL）", R, F0}, {"  每组 2 个分支", Rb, F0}, {"  乘法 2 拍", Rm, F0}, {"  2 访存", R4, F0}, {"  2 访存 + 2 分支", Ra, F0}, {"  四发", Rw, F0}, {"  同基址成对访存", Rs, F0}, {"  同基址成对 + 2 分支", Rt, F0}, {"  同基址成对 + 2 分支，四发", Ru, F0}, {"  同基址成对，双发", Rv, F0}, {"  惩罚 +1", Rp, F0},
     {"RTL方案 4表512 L5/12/27/60", R, {256, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  3表512 L6/18/48", R, {256, {6, 18, 48}, 9, 9, 4, 16}}, {"  3表1024 L8/24/60", R, {256, {8, 24, 60}, 10, 9, 4, 16}},
     {"  4表256", R, {256, {5, 12, 27, 60}, 8, 9, 4, 16}}, {"  4表1024", R, {256, {5, 12, 27, 60}, 10, 9, 4, 16}}, {"  4表512 L8/16/32/60", R, {256, {8, 16, 32, 60}, 9, 9, 4, 16}}, {"  4表512 L4/10/20/40", R, {256, {4, 10, 20, 40}, 9, 9, 4, 16}},
     {"  NLP 64", R, {64, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  NLP 1024", R, {1024, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  双发", R2, {256, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  2访存口", R4, {256, {5, 12, 27, 60}, 9, 9, 4, 16}} };

@@ -9,9 +9,9 @@ package rv_pkg;
   localparam int RAM_AW   = 18;              // 片上 RAM 的字节地址宽度：18 = 256KB
   localparam logic [31:0] RAM_BASE = 32'h8000_0000;
 
-  localparam int FB_N     = 16;              // 取指缓冲的条数（4 个 bank）
+  localparam int FB_N     = 32;              // 取指缓冲的条数（4 个 bank）
   localparam int FBW      = $clog2(FB_N);
-  localparam int PKTW     = 5;               // 取指包编号的位宽，FTQ 有 32 项（必须多于在途的包数）
+  localparam int PKTW     = 6;               // 取指包编号的位宽，FTQ 有 64 项（必须多于在途的包数）
   localparam int RASW     = 3;               // 返回地址栈 8 项
   localparam int NLPW     = 7;               // 下一地址预测器 128 项
   localparam int NLPT     = 9;               // 它的标签位数
