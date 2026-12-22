@@ -40,7 +40,7 @@ module decoder import rv_pkg::*; (
       7'b0010111: begin u.is_alu = 1; u.rd_we = 1; u.b_imm = 1; u.imm = e.tgt; end                        // auipc（F2 已经算好）
       7'b1101111: begin u.is_jal = 1; u.rd_we = 1; u.b_imm = 1; u.alt = e.pc + 32'd4; u.alu.rsel = R_LINK; end
       7'b1100111: begin u.is_jalr = 1; u.rd_we = 1; u.use1 = 1; u.b_imm = 1; u.alt = e.pc + 32'd4; u.alu.rsel = R_LINK; ill = f3 != 0; end
-      7'b1100011: begin u.is_br = 1; u.use1 = 1; u.use2 = 1; u.alu.sub = 1; u.alu.uns = f3[1]; u.imm = e.tgt; ill = f3[2:1] == 2'b01; end
+      7'b1100011: begin u.is_br = 1; u.use1 = 1; u.use2 = 1; u.alu.sub = 1; u.alu.uns = f3[1]; u.imm = e.tgt; u.is_sys = e.tgt[1]; ill = f3[2:1] == 2'b01; end   // 目标没对齐的分支单独发射
       7'b0000011: begin u.is_load = 1; u.rd_we = 1; u.use1 = 1; u.b_imm = 1; ill = f3 == 3'd3 || f3 >= 3'd6; end
       7'b0100011: begin u.is_store = 1; u.use1 = 1; u.use2 = 1; u.b_imm = 1; u.imm = {{20{i[31]}}, i[31:25], i[11:7]}; ill = f3 > 3'd2; end
       7'b0010011: begin

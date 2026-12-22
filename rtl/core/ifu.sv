@@ -21,9 +21,9 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   input  logic [NLPW+NLPT-1:0]    nlp_wkey,
   input  logic [1:0]              nlp_wslot,
   input  logic [31:0]             nlp_wtgt,
-  // 送给译码
+  // 送给发射窗口（已经译码）
   output logic [W-1:0]            id_v,
-  output fb_t  [W-1:0]            id_e,
+  output uop_t [W-1:0]            id_u,
   input  logic [CW-1:0]           id_take
 );
   typedef struct packed { logic hit; logic [1:0] slot; logic [31:0] tgt; } nlp_t;
@@ -172,39 +172,46 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
 
   // ================= 取指缓冲 =================
   // 4 个 bank 的循环队列。F2 的包总是写进去；队列空的时候译码直接拿 F2 的指令，头指针同时跳过它们
-  fb_t [3:0]          e2;
+  fb_t  [3:0]         e2;
+  uop_t [3:0]         u2;                       // F2 当拍译码，缓冲里存的是译码结果
   logic [FBW-1:0]     head, tail;
   logic [FBW:0]       occ;
+  logic               empty;                    // occ == 0，单独存一位
   always_comb for (int i = 0; i < 4; i++)
     e2[i] = '{pc: pcs2[i], insn: ins2[i], tgt: tgt2[i], pred: tk2[i], meta: tm2[i], pkt: pkt2, fault: fault2};
 
-  fb_t [3:0] rq;                              // 每个 bank 从头指针往后读到的那一项
+  for (genvar i = 0; i < 4; i++) begin : g_dec
+    decoder u_dec (.e(e2[i]), .u(u2[i]));
+  end
+
+  uop_t [3:0] rq;                             // 每个 bank 从头指针往后读到的那一项
   for (genvar b = 0; b < 4; b++) begin : g_fb
-    (* ram_style = "distributed" *) fb_t mem [0:FB_N/4-1];
+    (* ram_style = "distributed" *) uop_t mem [0:FB_N/4-1];
     logic [1:0] ws, rs;
     logic [FBW-1:0] wa, ra;
     assign ws = 2'(b) - tail[1:0];            // 这个 bank 存包里的第几条
     assign rs = 2'(b) - head[1:0];
     assign wa = tail + FBW'(ws);
     assign ra = head + FBW'(rs);
-    always_ff @(posedge clk) if (v2) mem[wa[FBW-1:2]] <= e2[ws];
+    always_ff @(posedge clk) if (v2) mem[wa[FBW-1:2]] <= u2[ws];
     assign rq[b] = mem[ra[FBW-1:2]];
   end
   always_comb for (int i = 0; i < W; i++) begin
-    if (occ != 0) begin
+    if (!empty) begin
       id_v[i] = occ > (FBW+1)'(i);
-      id_e[i] = rq[2'(head[1:0] + 2'(i))];
+      id_u[i] = rq[2'(head[1:0] + 2'(i))];
     end else begin
       id_v[i] = v2 && num2 > 3'(i);
-      id_e[i] = e2[i];
+      id_u[i] = u2[i];
     end
   end
   always_ff @(posedge clk) begin
-    if (rst || redir_v) begin head <= '0; tail <= '0; occ <= '0; end
+    if (rst || redir_v) begin head <= '0; tail <= '0; occ <= '0; empty <= 1'b1; end
     else begin
       head <= head + FBW'(id_take);
       tail <= tail + (v2 ? FBW'(num2) : '0);
       occ  <= occ + (v2 ? (FBW+1)'(num2) : '0) - (FBW+1)'(id_take);
+      empty <= occ + (v2 ? (FBW+1)'(num2) : '0) == (FBW+1)'(id_take);
     end
   end
   assign go = ({1'b0, occ} + (v1 ? 6'd4 : 6'd0) + (v2 ? 6'd4 : 6'd0)) <= 6'(FB_N - 4);

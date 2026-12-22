@@ -18,7 +18,7 @@ module csr_unit import rv_pkg::*; (
   output logic [5:0]  irq_cause,
   output logic [31:0] mtvec, mepc
 );
-  logic        mie_g, mpie, e_ms, e_mt, e_me, inh_cy, inh_ir, wr_ir;
+  logic        mie_g, mpie, e_ms, e_mt, e_me, inh_cy, inh_ir;
   logic [31:0] mscratch, mcause_v, mtval_v;
   logic [5:0]  mcause_r;
   logic [63:0] mcycle, minstret;
@@ -57,13 +57,13 @@ module csr_unit import rv_pkg::*; (
   end
   always_ff @(posedge clk) begin
     if (rst) begin
-      mie_g <= 0; mpie <= 0; e_ms <= 0; e_mt <= 0; e_me <= 0; inh_cy <= 0; inh_ir <= 0; wr_ir <= 0;
+      mie_g <= 0; mpie <= 0; e_ms <= 0; e_mt <= 0; e_me <= 0; inh_cy <= 0; inh_ir <= 0;
       mscratch <= '0; mepc <= '0; mcause_r <= '0; mtval_v <= '0; mtvec <= '0;
       mcycle <= '0; minstret <= '0; hpm <= '0;
     end else begin
-      wr_ir <= we && (wa == 12'hB02 || wa == 12'hB82);                 // 写 minstret 的那条指令自己不计数
       if (!inh_cy) mcycle <= mcycle + 64'd1;
-      if (!inh_ir && !wr_ir) minstret <= minstret + 64'(ncommit);
+      if (!inh_ir && !(we && (wa == 12'hB02 || wa == 12'hB82))) minstret   // 写 minstret 的那条指令自己不计数
+        <= minstret + 64'(ncommit);
       for (int i = 0; i < 4; i++) if (ev[i]) hpm[i] <= hpm[i] + 40'd1;
       if (trap) begin
         mepc <= epc; mcause_r <= cause; mtval_v <= tval; mpie <= mie_g; mie_g <= 1'b0;

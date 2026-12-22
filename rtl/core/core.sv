@@ -57,30 +57,32 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   output logic [4:0]              trc_lwb_rd,
   output logic [31:0]             trc_lwb_data
 );
-  localparam int SELW = $clog2(3*W);
   localparam int NTAG = 1 << ITAGW;
+  localparam int SBW  = $clog2(SB_N);
   typedef struct packed {
     uop_t            u;
     logic            late;                    // 在 E3 算
-    logic            l1, l2;                  // 操作数在 E2 末尾才拿
-    logic [SELW-1:0] s1, s2;                  // 从哪里拿：0.. 同组 E2，W.. 前一组 E3，2W.. 前两组 WB
+    logic            lng;                     // 长指令（除法 / NICE）
+    logic            n1, n2;                  // 在 E1 / E2 时结果还拿不出来
+    logic [3*W-1:0]  s1, s2;                  // 晚取的操作数从哪里拿（独热，全 0 = 不用晚取）：同组 E2 / 前一组 E3 / 前两组 WB
     logic [31:0]     a, b, c;                 // c = rs2 原值，store 用
     logic [31:0]     r;                       // 早期结果；访存指令是地址；异常是 tval
     logic            taken;
-    logic            jmis;                    // jalr 目标猜错
-    logic            mmio;
-    logic [31:0]     rt;                      // 需要改道时去哪里
+    // 下面几位在 E2 末尾算好，E3 直接用
+    logic            kill;                    // 自己也不提交（异常）
+    logic            trig;                    // 一定要改道：异常、jalr 猜错、外设读、mret、fence.i
+    logic            jmis, mm;                // jalr 目标猜错；外设读
+    logic [31:0]     rt;                      // 改道去哪里
   } ex_t;
+  typedef struct packed { logic io; logic [31:2] a; logic [31:0] d; logic [3:0] m; } sb_t;
 
   logic [W-1:0]        win_v, v_e1, v_e2, v_e3, v_wb;
   uop_t [W-1:0]        win;
   ex_t  [W-1:0]        is_x, e1, e2, e3;
-  logic [W-1:0]        issue;
-  logic [CW-1:0]       nissue;
-  logic [W-1:0][31:0]  r1, sum1, r2x, r3, wb_d;
+  logic [W-1:0]        issue;                 // 一定是从 0 口开始连续的几个
+  logic [W-1:0][31:0]  r1, sum1, r3, wb_d;
   logic [W-1:0]        tk1, wb_we;
   logic [W-1:0][4:0]   wb_rd;
-
   logic                rd1_v, rd3_v;          // E1、E3 改道
   logic [31:0]         rd1_pc, rd3_pc;
   function automatic logic is_long(input uop_t u);  is_long = u.is_div | u.is_nice; endfunction
@@ -88,7 +90,6 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
 
   // ============================================================ 取指
   logic [W-1:0]        id_v;
-  fb_t  [W-1:0]        id_e;
   uop_t [W-1:0]        id_u;
   logic [CW-1:0]       id_take;
   logic [PKTW-1:0]     fq_ra1, fq_ra2;
@@ -104,26 +105,55 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     .clk, .rst, .im_addr, .im_rdata,
     .redir_v(rd3_v | rd1_v), .redir_pc(rd3_v ? rd3_pc : rd1_pc), .redir_fix, .redir_hist, .redir_ras,
     .ftq_ra0(fq_ra1), .ftq_ra1(fq_ra2), .ftq_rd0(fq1), .ftq_rd1(fq2),
-    .upd, .nlp_we, .nlp_wkey, .nlp_wslot, .nlp_wtgt, .id_v, .id_e, .id_take);
-  for (genvar i = 0; i < W; i++) begin : g_dec
-    decoder u_dec (.e(id_e[i]), .u(id_u[i]));
-  end
+    .upd, .nlp_we, .nlp_wkey, .nlp_wslot, .nlp_wtgt, .id_v, .id_u, .id_take);
 
-  // 发射窗口：W 条已经译码的指令。每拍把剩下的往前挪，空位由前端补上
-  logic [CW:0] nwin, nrem, nid;
+  // ============================================================ 发射窗口
+  // W 条已经译码的指令。先按"窗口里有几条"（寄存器，早）把窗口和前端的指令接成一排，
+  // 再按"这拍发射了几条"（晚）整体移位，所以晚到的信号只过一级选择。
+  logic                irq, sys_fly, sys_q;
+  logic [5:0]          irq_cause;
+  logic [CW-1:0]       nwin;                  // 窗口里有几条
+  logic [CW:0]         nid;
+  uop_t [2*W-1:0]      ext, exq;
+  logic                conv;                  // 把下一条指令换成中断
+  logic [W:0]          kiss;                  // 独热：这拍发射了 k 条
+  logic [W:0][CW-1:0]  nw_k, tk_k;
+  logic [W:0][W-1:0]   wv_k;
+  function automatic uop_t to_irq(input uop_t u, input logic [5:0] cause);
+    to_irq = '0;
+    to_irq.pc = u.pc; to_irq.insn = u.insn; to_irq.pkt = u.pkt;
+    to_irq.exc = 1'b1; to_irq.cause = cause; to_irq.is_alu = 1'b1; to_irq.b_imm = 1'b1;
+  endfunction
+  assign conv = irq && !sys_fly && !sys_q && !(win_v[0] && win[0].is_sys);
   always_comb begin
-    nwin = '0; nid = '0;
-    for (int i = 0; i < W; i++) begin nwin = nwin + (CW+1)'(win_v[i]); nid = nid + (CW+1)'(id_v[i]); end
-    nrem = nwin - (CW+1)'(nissue);
-    id_take = (nid < (CW+1)'(W) - nrem) ? CW'(nid) : CW'((CW+1)'(W) - nrem);
+    logic [CW:0] av;
+    nid = '0;
+    for (int i = 0; i < W; i++) nid = nid + (CW+1)'(id_v[i]);
+    for (int p = 0; p < 2*W; p++) begin
+      ext[p] = id_u[W-1];
+      for (int n = 0; n <= W; n++) if (nwin == CW'(n)) begin
+        if (p < n) ext[p] = win[p < W ? p : W-1];
+        else if (p - n < W) ext[p] = id_u[p - n];
+      end
+      exq[p] = conv ? to_irq(ext[p], irq_cause) : ext[p];
+    end
+    for (int k = 0; k <= W; k++) begin
+      av      = (CW+1)'(nwin) + nid - (CW+1)'(k);          // 发射 k 条以后一共还有几条
+      nw_k[k] = av > (CW+1)'(W) ? CW'(W) : av[CW-1:0];
+      tk_k[k] = CW'(nw_k[k] + CW'(k) - nwin);
+      for (int j = 0; j < W; j++) wv_k[k][j] = nw_k[k] > CW'(j);
+    end
+    kiss[0] = !issue[0];
+    for (int k = 1; k < W; k++) kiss[k] = issue[k-1] && !issue[k];
+    kiss[W] = issue[W-1];
+    id_take = '0;
+    for (int k = 0; k <= W; k++) if (kiss[k]) id_take = id_take | tk_k[k];
   end
   always_ff @(posedge clk) begin
-    if (rst || rd1_v || rd3_v) win_v <= '0;
-    else for (int j = 0; j < W; j++) win_v[j] <= (CW+1)'(j) < nrem + (CW+1)'(id_take);
-    for (int j = 0; j < W; j++) begin
-      for (int k = 0; k < W; k++) if ((CW+1)'(j) >= nrem && (CW+1)'(j) - nrem == (CW+1)'(k)) win[j] <= id_u[k];
-      for (int k = 0; k < W; k++) if ((CW+1)'(j) < nrem && j + int'(nissue) == k) win[j] <= win[k];
-    end
+    if (rst || rd1_v || rd3_v) begin win_v <= '0; nwin <= '0; end
+    else for (int k = 0; k <= W; k++) if (kiss[k]) begin win_v <= wv_k[k]; nwin <= nw_k[k]; end
+    for (int j = 0; j < W; j++) for (int k = 0; k <= W; k++)
+      if (kiss[k] && j + k < 2*W) win[j] <= (j == 0) ? exq[j + k] : ext[j + k];
   end
 
   // ============================================================ IS：发射判断、读寄存器、前递
@@ -137,58 +167,66 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [31:0]          busy;                 // 寄存器在等长指令的结果
   logic [NTAG-1:0]      ot_v, ot_we, ot_nice;
   logic [NTAG-1:0][4:0] ot_rd;
-  logic                 drained, sys_fly, lwb_v, nice_out, div_out, sb_room, tag_room;
-  logic                 irq;
-  logic [5:0]           irq_cause;
-  logic [31:0]          mtvec, mepc;
-  uop_t [W-1:0]         iu;                   // 换上中断以后的窗口
-
-  always_comb begin
-    iu = win;
-    if (irq) begin                            // 中断：把下一条指令换成一个"异常"
-      iu[0].exc = 1; iu[0].cause = irq_cause; iu[0].imm = '0; iu[0].alu = '0; iu[0].b_imm = 1;
-      iu[0].is_alu = 1; iu[0].is_br = 0; iu[0].is_jal = 0; iu[0].is_jalr = 0; iu[0].is_load = 0; iu[0].is_store = 0;
-      iu[0].is_mul = 0; iu[0].is_div = 0; iu[0].is_nice = 0; iu[0].is_sys = 0;
-      iu[0].rd_we = 0; iu[0].use1 = 0; iu[0].use2 = 0; iu[0].rs1 = '0; iu[0].rs2 = '0;
-    end
+  logic                 drained, lwb_v, nice_out, div_out, sb_room, tag_room;
+  logic [31:0]          mtvec, mepc, ld2;
+  logic [W-1:0]         w1, w2, w3, w4;       // 各级要写寄存器的口
+  logic [W-1:0]         gl_ok;                // 同组里前面的指令，结果在 E2 末尾就有
+  always_comb for (int i = 0; i < W; i++) begin
+    rf_ra[2*i] = win[i].rs1; rf_ra[2*i+1] = win[i].rs2;
+    w1[i] = v_e1[i] && e1[i].u.rd_we; w2[i] = v_e2[i] && e2[i].u.rd_we; w3[i] = v_e3[i] && e3[i].u.rd_we; w4[i] = v_wb[i] && wb_we[i];
   end
-  always_comb for (int i = 0; i < W; i++) begin rf_ra[2*i] = iu[i].rs1; rf_ra[2*i+1] = iu[i].rs2; end
-
-  logic [W-1:0] gl_ok;                        // 同组里前面的指令，结果在 E2 末尾就有
   always_comb begin
-    logic stop, u_mem, u_mul, u_br, u_long, ok, waw;
+    logic stop, u_mem, u_mul, u_br, u_long, ok, waw, a1, a2, a3, ag, any, sld;
     logic [1:0] eok, lok;
-    logic [1:0][SELW-1:0] src;
+    logic [1:0][3*W-1:0] src;
     logic [1:0][31:0] val;
+    logic [W-1:0] m1, m2, m3, m4, mg;
     logic [4:0] rs;
     uop_t u;
     stop = 1'b0; u_mem = 1'b0; u_mul = 1'b0; u_br = 1'b0; u_long = 1'b0;
-    gl_ok = '0; issue = '0; is_x = '0; nissue = '0;
+    gl_ok = '0; issue = '0; is_x = '0;
     eok = '1; lok = '1; src = '0; val = '0; rs = '0; ok = 1'b0; waw = 1'b0;
+    m1 = '0; m2 = '0; m3 = '0; m4 = '0; mg = '0; a1 = 0; a2 = 0; a3 = 0; ag = 0; any = 0; sld = 0;
     for (int i = 0; i < W; i++) begin
-      u = iu[i];
-      // ---- 找每个操作数最年轻的来源，从老到新覆盖 ----
+      u = win[i];
+      // ---- 找每个操作数最年轻的来源（独热），再用与或结构选数据 ----
       for (int s = 0; s < 2; s++) begin
         rs = (s == 0) ? u.rs1 : u.rs2;
-        eok[s] = 1'b1; lok[s] = 1'b1; src[s] = '0; val[s] = rf_rd[2*i+s];
-        for (int j = 0; j < W; j++) if (v_wb[j] && wb_we[j] && wb_rd[j] == rs) val[s] = wb_d[j];
-        for (int j = 0; j < W; j++) if (v_e3[j] && e3[j].u.rd_we && e3[j].u.rd == rs) begin
-          val[s] = r3[j]; eok[s] = !is_long(e3[j].u); lok[s] = !is_long(e3[j].u); end
-        for (int j = 0; j < W; j++) if (v_e2[j] && e2[j].u.rd_we && e2[j].u.rd == rs) begin
-          val[s] = r2x[j]; eok[s] = !(is_long(e2[j].u) || e2[j].u.is_mul || e2[j].late); lok[s] = !is_long(e2[j].u); src[s] = SELW'(2*W + j); end
-        for (int j = 0; j < W; j++) if (v_e1[j] && e1[j].u.rd_we && e1[j].u.rd == rs) begin
-          val[s] = r1[j]; eok[s] = !(is_long(e1[j].u) || e1[j].u.is_mul || e1[j].u.is_load || e1[j].late); lok[s] = !is_long(e1[j].u); src[s] = SELW'(W + j); end
-        for (int j = 0; j < i; j++) if (iu[j].rd_we && iu[j].rd == rs) begin
-          eok[s] = 1'b0; lok[s] = gl_ok[j]; src[s] = SELW'(j); end
-        if (busy[rs]) begin eok[s] = 1'b0; lok[s] = 1'b0; end
+        mg = '0; m1 = '0; m2 = '0; m3 = '0; m4 = '0;
+        for (int j = 0; j < W; j++) begin
+          if (j < i && win[j].rd_we && win[j].rd == rs) begin mg = '0; mg[j] = 1'b1; end
+          if (w1[j] && e1[j].u.rd == rs) begin m1 = '0; m1[j] = 1'b1; end
+          if (w2[j] && e2[j].u.rd == rs) begin m2 = '0; m2[j] = 1'b1; end
+          if (w3[j] && e3[j].u.rd == rs) begin m3 = '0; m3[j] = 1'b1; end
+          if (w4[j] && wb_rd[j] == rs)   begin m4 = '0; m4[j] = 1'b1; end
+        end
+        ag = |mg; a1 = |m1; a2 = |m2; a3 = |m3;
+        if (a1) m2 = '0;
+        if (a1 || a2) m3 = '0;
+        if (a1 || a2 || a3) m4 = '0;
+        any = a1 || a2 || a3 || (|m4);
+        val[s] = any ? '0 : rf_rd[2*i+s];
+        sld = 1'b0;
+        eok[s] = !ag && !busy[rs]; lok[s] = !busy[rs];
+        for (int j = 0; j < W; j++) begin
+          val[s] = val[s] | ({32{m2[j] & ~e2[j].u.is_load}} & e2[j].r) | ({32{m4[j]}} & wb_d[j]);
+          sld = sld | (m2[j] & e2[j].u.is_load);
+          if (m1[j] && e1[j].n1) eok[s] = 1'b0;
+          if (m2[j] && e2[j].n2) eok[s] = 1'b0;
+          if (m3[j] && e3[j].lng) eok[s] = 1'b0;
+          if (!ag && ((m1[j] && e1[j].lng) || (m2[j] && e2[j].lng) || (m3[j] && e3[j].lng))) lok[s] = 1'b0;
+          if (mg[j] && !gl_ok[j]) lok[s] = 1'b0;
+        end
+        for (int j = 0; j < W; j++) val[s] = val[s] | ({32{m3[j]}} & r3[j]);
+        for (int j = 0; j < W; j++) val[s] = val[s] | ({32{m1[j]}} & r1[j]);
+        val[s] = val[s] | ({32{sld}} & ld2);
+        src[s] = ag ? {{(2*W){1'b0}}, mg} : {m2, m1, {W{1'b0}}};
       end
       // ---- 同一个目的寄存器还有长指令没回来，就等 ----
       waw = busy[u.rd];
       for (int j = 0; j < W; j++) begin
-        if (v_e1[j] && is_long(e1[j].u) && e1[j].u.rd == u.rd) waw = 1'b1;
-        if (v_e2[j] && is_long(e2[j].u) && e2[j].u.rd == u.rd) waw = 1'b1;
-        if (v_e3[j] && is_long(e3[j].u) && e3[j].u.rd == u.rd) waw = 1'b1;
-        if (j < i && is_long(iu[j]) && iu[j].rd == u.rd) waw = 1'b1;
+        if ((w1[j] && e1[j].lng && e1[j].u.rd == u.rd) || (w2[j] && e2[j].lng && e2[j].u.rd == u.rd) || (w3[j] && e3[j].lng && e3[j].u.rd == u.rd)) waw = 1'b1;
+        if (j < i && is_long(win[j]) && win[j].rd == u.rd) waw = 1'b1;
       end
       waw = waw && u.rd_we;
 
@@ -199,19 +237,19 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       if (u.is_store && !sb_room) ok = 1'b0;
       if (u.is_mul && u_mul) ok = 1'b0;
       if ((u.is_br || u.is_jal || u.is_jalr) && u_br) ok = 1'b0;
-      if (is_long(u) && (u_long || u_mem || !tag_room)) ok = 1'b0;
+      if (is_long(u) && (u_long || u_mem || u_br || !tag_room)) ok = 1'b0;   // 不和前面的分支同组：到 E3 时一定会提交
       if (u.is_div && div_out) ok = 1'b0;
       if (u.is_sys && !(i == 0 && drained)) ok = 1'b0;
       if (i == W-1 && lwb_v) ok = 1'b0;        // 给长指令的结果留出写口
 
       issue[i] = ok;
-      if (ok) nissue = CW'(i + 1);
       is_x[i].u    = u;
       is_x[i].late = (u.is_alu || u.is_br) && !(eok[0] && eok[1]);
-      is_x[i].l1   = !eok[0];
-      is_x[i].l2   = !eok[1];
-      is_x[i].s1   = src[0];
-      is_x[i].s2   = src[1];
+      is_x[i].lng  = is_long(u);
+      is_x[i].n1   = is_long(u) || u.is_mul || u.is_load || is_x[i].late;
+      is_x[i].n2   = is_long(u) || u.is_mul || is_x[i].late;
+      is_x[i].s1   = eok[0] ? '0 : src[0];
+      is_x[i].s2   = eok[1] ? '0 : src[1];
       is_x[i].a    = val[0];
       is_x[i].c    = val[1];
       is_x[i].b    = u.b_imm ? u.imm : val[1];
@@ -228,52 +266,71 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   for (genvar i = 0; i < W; i++) begin : g_alu1
     alu u_alu (.op(e1[i].u.alu), .f3(e1[i].u.f3), .a(e1[i].a), .b(e1[i].b), .link(e1[i].u.alt), .y(r1[i]), .sum(sum1[i]), .taken(tk1[i]));
   end
-  logic [W-1:0]  mis1, kill1;
-  logic [31:0]   br1_pc, br1_alt;
+  logic [W-1:0]  kill1;
+  logic [31:0]   br1_pc;
   logic          br1_tk;
-  logic          ld1;
-  logic [31:0]   ad1;
+  logic          ld1, st1, st2;                // E1 / E2 里有 load / store（同组最多一条访存）
+  logic [31:0]   ad1, ad2, ad3, ma1, mb1;
+  logic [2:0]    f31, f32, f33;
   logic [31:0]   mul_i, mul_a, mul_b;
   always_comb begin
-    rd1_v = 1'b0; rd1_pc = '0; fq_ra1 = '0; br1_pc = '0; br1_tk = 1'b0; ld1 = 1'b0; ad1 = '0; mul_i = '0; mul_a = '0; mul_b = '0;
+    rd1_v = 1'b0; rd1_pc = '0; fq_ra1 = '0; br1_pc = '0; br1_tk = 1'b0; ld1 = 1'b0; st1 = 1'b0; ma1 = '0; mb1 = '0; f31 = '0; mul_i = '0; mul_a = '0; mul_b = '0;
     for (int i = 0; i < W; i++) begin
       kill1[i] = rd1_v;                        // 前面的分支猜错，后面的取消
-      mis1[i]  = v_e1[i] && e1[i].u.is_br && !e1[i].late && tk1[i] != e1[i].u.pred;
-      if (v_e1[i] && e1[i].u.is_br) begin rd1_pc = e1[i].u.alt; fq_ra1 = e1[i].u.pkt; br1_pc = e1[i].u.pc; br1_tk = tk1[i]; end
-      if (mis1[i]) rd1_v = 1'b1;
-      if (v_e1[i] && is_mem(e1[i].u)) begin ad1 = sum1[i]; ld1 = e1[i].u.is_load; end
-      if (v_e1[i] && e1[i].u.is_mul) begin mul_i = e1[i].u.insn; mul_a = e1[i].a; mul_b = e1[i].b; end
+      if (v_e1[i] && e1[i].u.is_br) begin
+        rd1_pc = rd1_pc | e1[i].u.alt; fq_ra1 = fq_ra1 | e1[i].u.pkt; br1_pc = br1_pc | e1[i].u.pc; br1_tk = br1_tk | tk1[i];
+        if (!e1[i].late && tk1[i] != e1[i].u.pred) rd1_v = 1'b1;
+      end
+      if (v_e1[i] && is_mem(e1[i].u)) begin ma1 = ma1 | e1[i].a; mb1 = mb1 | e1[i].b; f31 = f31 | e1[i].u.f3; end
+      ld1 = ld1 | (v_e1[i] && e1[i].u.is_load);
+      st1 = st1 | (v_e1[i] && e1[i].u.is_store);
+      if (v_e1[i] && e1[i].u.is_mul) begin mul_i = mul_i | e1[i].u.insn; mul_a = mul_a | e1[i].a; mul_b = mul_b | e1[i].b; end
     end
-    br1_alt = rd1_pc;
   end
+  assign ad1 = ma1 + mb1;
   logic [31:0] mul_y;
   mul_unit u_mul (.clk, .insn(mul_i), .a(mul_a), .b(mul_b), .y(mul_y));
 
-  // ============================================================ E2：取数、对齐检查、CSR 读、jalr 检查
-  // 写缓冲
-  typedef struct packed { logic io; logic [31:2] a; logic [31:0] d; logic [3:0] m; } sb_t;
-  localparam int SBW = $clog2(SB_N);
+  // 写缓冲前递：在 E1 就比较好"基址 + 偏移 是否等于某个 store 的地址"（不用等加法器进位），E2 只剩选数据
   sb_t [SB_N-1:0]  sb;
   logic [SBW-1:0]  sb_h, sb_t_;
   logic [SBW:0]    sb_n;
-  logic            sb_push, sb_pop;
-  logic            st3_v;                      // E3 里的 store
-  sb_t             st3;
-  logic [31:0]     ld2, ad2, fw2, ad3;            // ad3：E3 访存指令的地址（load 的 r 在 E3 已经是数据）
-  logic [3:0]      fm2;
-  logic [2:0]      f32;
-  always_comb begin
-    ad2 = '0; f32 = '0;
-    for (int i = 0; i < W; i++) if (v_e2[i] && is_mem(e2[i].u)) begin ad2 = e2[i].r; f32 = e2[i].u.f3; end
-    fm2 = '0; fw2 = '0;
-    for (int k = 0; k < SB_N; k++) begin       // 从老到新
-      for (int y = 0; y < 4; y++)
-        if ((SBW+1)'(k) < sb_n && !sb[SBW'(sb_h + SBW'(k))].io && sb[SBW'(sb_h + SBW'(k))].a[RAM_AW-1:2] == ad2[RAM_AW-1:2] && sb[SBW'(sb_h + SBW'(k))].m[y]) begin
-          fm2[y] = 1'b1; fw2[8*y +: 8] = sb[SBW'(sb_h + SBW'(k))].d[8*y +: 8]; end
+  logic            sb_push, sb_pop, st3_v, io2;
+  sb_t             st3;                        // E3 里的 store
+  logic [3:0]      stm2;                       // E2 里的 store 写哪些字节
+  logic [3:0][SB_N:0] fs1, fs2;                // 每个字节从哪里前递（独热）：写缓冲的某一项，或者 E3 的 store
+  function automatic logic same_word(input logic [RAM_AW-1:0] a, input logic [RAM_AW-1:0] b, input logic [RAM_AW-1:2] k);
+    logic [RAM_AW:2] c;
+    logic [2:0] lo;
+    lo = {1'b0, a[1:0]} + {1'b0, b[1:0]};
+    c[2] = lo[2];
+    same_word = 1'b1;
+    for (int i = 2; i < RAM_AW; i++) begin
+      c[i+1] = (a[i] & b[i]) | ((a[i] | b[i]) & ~k[i]);
+      if ((a[i] ^ b[i] ^ k[i]) != c[i]) same_word = 1'b0;
     end
-    for (int y = 0; y < 4; y++)
-      if (st3_v && !st3.io && st3.a[RAM_AW-1:2] == ad2[RAM_AW-1:2] && st3.m[y]) begin fm2[y] = 1'b1; fw2[8*y +: 8] = st3.d[8*y +: 8]; end
+  endfunction
+  function automatic logic [3:0] st_mask(input logic [2:0] f3, input logic [1:0] o);
+    st_mask = f3[1] ? 4'b1111 : f3[0] ? 4'b0011 << o : 4'b0001 << o;
+  endfunction
+  assign io2  = ad2[31:RAM_AW] != RAM_BASE[31:RAM_AW];
+  assign stm2 = st_mask(f32, ad2[1:0]);
+  always_comb begin
+    logic [SB_N-1:0] hit;
+    logic h2, h3;
+    for (int k = 0; k < SB_N; k++) hit[k] = !sb[k].io && same_word(ma1[RAM_AW-1:0], mb1[RAM_AW-1:0], sb[k].a[RAM_AW-1:2]);
+    h3 = st3_v && !st3.io && same_word(ma1[RAM_AW-1:0], mb1[RAM_AW-1:0], ad3[RAM_AW-1:2]);
+    h2 = st2 && !io2 && same_word(ma1[RAM_AW-1:0], mb1[RAM_AW-1:0], ad2[RAM_AW-1:2]);
+    for (int y = 0; y < 4; y++) begin
+      fs1[y] = '0;
+      for (int j = 0; j < SB_N; j++)           // 从老到新
+        if ((SBW+1)'(j) < sb_n && hit[SBW'(sb_h + SBW'(j))] && sb[SBW'(sb_h + SBW'(j))].m[y]) begin fs1[y] = '0; fs1[y][SBW'(sb_h + SBW'(j))] = 1'b1; end
+      if (h3 && st3.m[y])  begin fs1[y] = '0; fs1[y][sb_t_] = 1'b1; end        // 下一拍它在写缓冲里
+      if (h2 && stm2[y])   begin fs1[y] = '0; fs1[y][SB_N]  = 1'b1; end        // 下一拍它在 E3
+    end
   end
+
+  // ============================================================ E2：取数、对齐检查、CSR 读、jalr 检查
   function automatic logic [31:0] ld_ext(input logic [31:0] w, input logic [1:0] o, input logic [2:0] f3);
     logic [31:0] t;
     t = w >> {o, 3'b000};
@@ -285,168 +342,161 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   endfunction
   logic [31:0] ldw2;
   always_comb begin
-    for (int y = 0; y < 4; y++) ldw2[8*y +: 8] = fm2[y] ? fw2[8*y +: 8] : dm_rdata[8*y +: 8];
+    for (int y = 0; y < 4; y++) begin
+      ldw2[8*y +: 8] = (|fs2[y]) ? 8'd0 : dm_rdata[8*y +: 8];
+      for (int k = 0; k < SB_N; k++) ldw2[8*y +: 8] = ldw2[8*y +: 8] | ({8{fs2[y][k]}} & sb[k].d[8*y +: 8]);
+      ldw2[8*y +: 8] = ldw2[8*y +: 8] | ({8{fs2[y][SB_N]}} & st3.d[8*y +: 8]);
+    end
     ld2 = ld_ext(ldw2, ad2[1:0], f32);
-    for (int i = 0; i < W; i++) r2x[i] = e2[i].u.is_load ? ld2 : e2[i].r;
   end
-  logic [31:0] csr_rd, csr_wd2, csr_wd3;
+  logic [31:0] csr_rd, csr_wd2;
+  logic        bad2;                           // 访存地址没对齐
+  assign bad2 = (f32[1:0] == 2'd1 && ad2[0]) || (f32[1:0] == 2'd2 && ad2[1:0] != 0);
   always_comb begin
     fq_ra2 = '0;
-    for (int i = 0; i < W; i++) if (v_e2[i] && (e2[i].u.is_br || e2[i].u.is_jalr)) fq_ra2 = e2[i].u.pkt;
+    for (int i = 0; i < W; i++) if (v_e2[i] && (e2[i].u.is_br || e2[i].u.is_jalr)) fq_ra2 = fq_ra2 | e2[i].u.pkt;
     case (e2[0].u.f3[1:0])
       2'd1:    csr_wd2 = e2[0].r;
       2'd2:    csr_wd2 = csr_rd | e2[0].r;
       default: csr_wd2 = csr_rd & ~e2[0].r;
     endcase
   end
+  ex_t [W-1:0] n3;                             // 进 E3 的内容
+  always_comb for (int i = 0; i < W; i++) begin
+    logic sysop, ex;
+    n3[i] = e2[i];
+    sysop = e2[i].u.is_sys && e2[i].u.insn[6:0] == 7'b1110011;
+    ex    = e2[i].u.exc;
+    n3[i].r = sysop ? csr_rd : e2[i].u.is_load ? ld2 : e2[i].r;
+    if (is_mem(e2[i].u) && bad2)                  begin ex = 1'b1; n3[i].u.cause = e2[i].u.is_load ? 6'd4 : 6'd6; n3[i].r = e2[i].r; end
+    if (e2[i].u.is_jalr && e2[i].u.alt[1])        begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.alt; end
+    if (e2[i].u.is_br && e2[i].u.is_sys && e2[i].taken) begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.imm; end   // 分支目标没对齐（单独发射）
+    n3[i].kill = ex;
+    n3[i].u.exc = ex;
+    n3[i].jmis = e2[i].u.is_jalr && e2[i].u.alt != fq2.npc;
+    n3[i].mm   = e2[i].u.is_load && io2;
+    n3[i].trig = ex || n3[i].jmis || n3[i].mm || (sysop && e2[i].u.insn == 32'h3020_0073) || (e2[i].u.insn[6:0] == 7'b0001111 && e2[i].u.f3[0]);
+    if (ex)                                       n3[i].rt = {mtvec[31:2], 2'b00} + ((mtvec[0] && e2[i].u.cause[5]) ? {25'd0, e2[i].u.cause[4:0], 2'b00} : 32'd0);
+    else if (e2[i].u.is_br || e2[i].u.is_jalr)    n3[i].rt = e2[i].u.alt;
+    else if (sysop)                               n3[i].rt = mepc;
+    else                                          n3[i].rt = e2[i].u.pc + 32'd4;
+    // 晚取的操作数
+    if (|e2[i].s1) n3[i].a = latemux(e2[i].s1);
+    if (|e2[i].s2) begin
+      if (e2[i].u.is_store) n3[i].c = latemux(e2[i].s2);
+      else                  n3[i].b = latemux(e2[i].s2);
+    end
+  end
+  function automatic logic [31:0] latemux(input logic [3*W-1:0] s);
+    logic l;
+    latemux = '0; l = 1'b0;
+    for (int j = 0; j < W; j++) begin
+      latemux = latemux | ({32{s[j] & ~e2[j].u.is_load}} & e2[j].r) | ({32{s[2*W+j]}} & wb_d[j]);
+      l = l | (s[j] & e2[j].u.is_load);
+    end
+    for (int j = 0; j < W; j++) latemux = latemux | ({32{s[W+j]}} & r3[j]);
+    latemux = latemux | ({32{l}} & ld2);
+  endfunction
 
-  // ============================================================ E3：晚期 ALU、乘法结果、异常、改道、提交
+  // ============================================================ E3：晚期 ALU、乘法结果、改道、提交
   logic [W-1:0][31:0] y3, sum3;
-  logic [W-1:0]       tk3, tkx, go3;           // go3 = 这条指令提交
+  logic [W-1:0]       tk3, tkx, go3, trig3;    // go3 = 这条指令提交
   for (genvar i = 0; i < W; i++) begin : g_alu3
     alu u_alu (.op(e3[i].u.alu), .f3(e3[i].u.f3), .a(e3[i].a), .b(e3[i].b), .link(e3[i].u.alt), .y(y3[i]), .sum(sum3[i]), .taken(tk3[i]));
-    assign r3[i]  = e3[i].late ? y3[i] : e3[i].u.is_mul ? mul_y : e3[i].r;
-    assign tkx[i] = e3[i].late ? tk3[i] : e3[i].taken;
+    assign r3[i]    = e3[i].late ? y3[i] : e3[i].u.is_mul ? mul_y : e3[i].r;
+    assign tkx[i]   = e3[i].late ? tk3[i] : e3[i].taken;
+    assign trig3[i] = v_e3[i] && (e3[i].trig || (e3[i].u.is_br && e3[i].late && tk3[i] != e3[i].u.pred));
   end
-  logic        trap, mm_ok, mm_go, csr_we, mret3, jmis3;
-  logic [5:0]  trap_cause;
-  logic [31:0] trap_pc, trap_tval;
-  logic        long3;                          // 本拍提交了一条长指令（除法 / NICE）
-  logic [$clog2(W)-1:0] ll3, lb3, lm3;         // 长指令、分支、访存指令在哪个口
+  logic         mm_ok, mm_go, long3;
+  logic [W-1:0] ob3, om3, ol3;                 // 独热：分支、访存、长指令在哪个口
   always_comb begin
-    rd3_v = 1'b0; rd3_pc = '0; trap = 1'b0; trap_cause = '0; trap_pc = '0; trap_tval = '0;
-    go3 = '0; mm_go = 1'b0; csr_we = 1'b0; mret3 = 1'b0; jmis3 = 1'b0;
-    long3 = 1'b0; ll3 = '0; lb3 = '0; lm3 = '0;
+    logic older;
+    older = 1'b0; rd3_pc = '0; mm_go = 1'b0; long3 = 1'b0;
     for (int i = 0; i < W; i++) begin
-      if (v_e3[i] && (e3[i].u.is_br || e3[i].u.is_jalr)) lb3 = ($clog2(W))'(i);
-      if (v_e3[i] && is_long(e3[i].u)) ll3 = ($clog2(W))'(i);
-      if (v_e3[i] && is_mem(e3[i].u))  lm3 = ($clog2(W))'(i);
-      if (v_e3[i] && !rd3_v) begin
-        go3[i] = 1'b1;
-        if (e3[i].u.exc) begin
-          rd3_v = 1'b1; rd3_pc = e3[i].rt; go3[i] = 1'b0;
-          trap = 1'b1; trap_cause = e3[i].u.cause; trap_pc = e3[i].u.pc; trap_tval = e3[i].r;
-        end else if (e3[i].u.is_br && tkx[i] && e3[i].u.imm[1]) begin       // 分支目标没有按 4 字节对齐
-          rd3_v = 1'b1; rd3_pc = {mtvec[31:2], 2'b00}; go3[i] = 1'b0;
-          trap = 1'b1; trap_cause = 6'd0; trap_pc = e3[i].u.pc; trap_tval = e3[i].u.imm;
-        end else if (e3[i].u.is_br && e3[i].late && tk3[i] != e3[i].u.pred) begin
-          rd3_v = 1'b1; rd3_pc = e3[i].rt;
-        end else if (e3[i].u.is_jalr && e3[i].jmis) begin
-          rd3_v = 1'b1; rd3_pc = e3[i].rt; jmis3 = 1'b1;
-        end else if (e3[i].u.is_load && e3[i].mmio) begin                   // 外设读：能接就转成长指令，不能接就重来
-          rd3_v = 1'b1; rd3_pc = mm_ok ? e3[i].rt : e3[i].u.pc; go3[i] = mm_ok; mm_go = mm_ok;
-        end else if (e3[i].u.is_sys) begin
-          if (e3[i].u.f3 != 3'd0 && e3[i].u.insn[6:2] == 5'b11100) csr_we = e3[i].u.f3[1:0] == 2'd1 || e3[i].u.insn[19:15] != 0;
-          if (e3[i].u.insn == 32'h3020_0073) begin mret3 = 1'b1; rd3_v = 1'b1; rd3_pc = e3[i].rt; end
-          if (e3[i].u.insn[6:0] == 7'b0001111 && e3[i].u.f3[0]) begin rd3_v = 1'b1; rd3_pc = e3[i].rt; end   // fence.i
-        end
-        if (go3[i] && is_long(e3[i].u)) long3 = 1'b1;
-      end
+      ob3[i] = v_e3[i] && (e3[i].u.is_br || e3[i].u.is_jalr);
+      om3[i] = v_e3[i] && is_mem(e3[i].u);
+      ol3[i] = v_e3[i] && e3[i].lng;
+      long3  = long3 | ol3[i];
+      go3[i] = v_e3[i] && !older && !e3[i].kill && !(e3[i].mm && !mm_ok);
+      if (trig3[i] && !older) rd3_pc = rd3_pc | ((e3[i].mm && !mm_ok && !e3[i].kill) ? e3[i].u.pc : e3[i].rt);   // 外设读：能接就转成长指令，不能接就重来
+      if (v_e3[i] && e3[i].mm && !e3[i].kill && !older) mm_go = mm_ok;
+      older = older | trig3[i];
     end
+    rd3_v = older;
   end
 
   // 改道时恢复预测器的历史和返回地址栈
-  logic [31:0] b3_pc;
-  logic        b3_br, b3_link, b3_ret, b3_tk;
-  assign b3_pc = e3[lb3].u.pc;
-  assign b3_br = v_e3[lb3] && (e3[lb3].u.is_br || e3[lb3].u.is_jalr);
-  assign b3_link = e3[lb3].u.insn[11:7] == 5'd1 || e3[lb3].u.insn[11:7] == 5'd5;
-  assign b3_ret  = !b3_link && (e3[lb3].u.insn[19:15] == 5'd1 || e3[lb3].u.insn[19:15] == 5'd5);
-  assign b3_tk   = e3[lb3].u.is_jalr || tkx[lb3];
+  uop_t        b3;
+  logic        b3_v, b3_link, b3_ret, b3_tk, b3_jm;
+  logic [31:0] b3_rt;
   always_comb begin
+    b3 = '0; b3_v = |ob3; b3_tk = 1'b0; b3_rt = '0; b3_jm = 1'b0;
+    for (int i = 0; i < W; i++) if (ob3[i]) begin b3 = b3 | e3[i].u; b3_tk = b3_tk | tkx[i] | e3[i].u.is_jalr; b3_rt = b3_rt | e3[i].rt; b3_jm = b3_jm | (e3[i].jmis && go3[i]); end
+    b3_link = b3.insn[11:7] == 5'd1 || b3.insn[11:7] == 5'd5;
+    b3_ret  = !b3_link && (b3.insn[19:15] == 5'd1 || b3.insn[19:15] == 5'd5);
     if (rd3_v) begin
-      redir_fix  = b3_br && !trap && !mm_go && !mret3;
-      redir_hist = b3_tk ? hist_push(fq3.hist, b3_pc, rd3_pc) : fq3.hist;
-      redir_ras  = !e3[lb3].u.is_jalr ? fq3.ras : b3_link ? fq3.ras + 1'b1 : b3_ret ? fq3.ras - 1'b1 : fq3.ras;
+      redir_fix  = b3_v;
+      redir_hist = b3_tk ? hist_push(fq3.hist, b3.pc, b3_rt) : fq3.hist;
+      redir_ras  = !b3.is_jalr ? fq3.ras : b3_link ? fq3.ras + 1'b1 : b3_ret ? fq3.ras - 1'b1 : fq3.ras;
     end else begin
       redir_fix  = rd1_v;
-      redir_hist = br1_tk ? hist_push(fq1.hist, br1_pc, br1_alt) : fq1.hist;
+      redir_hist = br1_tk ? hist_push(fq1.hist, br1_pc, rd1_pc) : fq1.hist;
       redir_ras  = fq1.ras;
     end
   end
-  assign nlp_we    = jmis3 && !b3_ret;
+  assign nlp_we    = b3_jm && !b3_ret;
   assign nlp_wkey  = fq3.key;
-  assign nlp_wslot = 2'(b3_pc[3:2] - fq3.key[1:0]);
-  assign nlp_wtgt  = rd3_pc;
+  assign nlp_wslot = 2'(b3.pc[3:2] - fq3.key[1:0]);
+  assign nlp_wtgt  = b3_rt;
 
   // ============================================================ 流水线寄存器
   always_ff @(posedge clk) begin
-    if (rst) begin v_e1 <= '0; v_e2 <= '0; v_e3 <= '0; v_wb <= '0; end
+    if (rst) begin v_e1 <= '0; v_e2 <= '0; v_e3 <= '0; v_wb <= '0; st2 <= 1'b0; end
     else begin
       v_e1 <= (rd1_v || rd3_v) ? '0 : issue;
       v_e2 <= rd3_v ? '0 : v_e1 & ~kill1;
       v_e3 <= rd3_v ? '0 : v_e2;
       v_wb <= go3;
+      st2  <= st1 && !rd3_v;                   // 可能比 v_e2 多算（同组前面的分支猜错），那时后面的 load 也会被取消
     end
     e1  <= is_x;
+    e3  <= n3;
     fq3 <= fq2;
-    ad3 <= ad2;
-    csr_wd3 <= csr_wd2;
+    ad2 <= ad1; ad3 <= ad2; f32 <= f31; f33 <= f32; fs2 <= fs1;
     for (int i = 0; i < W; i++) begin
       e2[i]       <= e1[i];
       e2[i].r     <= is_mem(e1[i].u) ? sum1[i] : r1[i];
       e2[i].taken <= tk1[i];
       if (e1[i].u.is_jalr) e2[i].u.alt <= {sum1[i][31:1], 1'b0};
-
-      e3[i]       <= e2[i];
-      e3[i].r     <= e2[i].u.is_sys ? csr_rd : r2x[i];
-      e3[i].mmio  <= e2[i].r[31:RAM_AW] != RAM_BASE[31:RAM_AW];
-      e3[i].jmis  <= e2[i].u.alt != fq2.npc;
-      e3[i].rt    <= (e2[i].u.is_br || e2[i].u.is_jalr) ? e2[i].u.alt
-                   : (e2[i].u.is_sys && e2[i].u.insn[6:0] == 7'b1110011) ? mepc : e2[i].u.pc + 32'd4;
-      if (e2[i].u.exc) e3[i].rt <= {mtvec[31:2], 2'b00} + ((mtvec[0] && e2[i].u.cause[5]) ? {25'd0, e2[i].u.cause[4:0], 2'b00} : 32'd0);
-      // 地址没对齐
-      if (is_mem(e2[i].u) && ((e2[i].u.f3[1:0] == 2'd1 && e2[i].r[0]) || (e2[i].u.f3[1:0] == 2'd2 && e2[i].r[1:0] != 0))) begin
-        e3[i].u.exc <= 1'b1; e3[i].u.cause <= e2[i].u.is_load ? 6'd4 : 6'd6;
-        e3[i].r <= e2[i].r; e3[i].rt <= {mtvec[31:2], 2'b00};
-      end
-      if (e2[i].u.is_jalr && e2[i].u.alt[1]) begin
-        e3[i].u.exc <= 1'b1; e3[i].u.cause <= 6'd0; e3[i].r <= e2[i].u.alt; e3[i].rt <= {mtvec[31:2], 2'b00};
-      end
-      // 晚取的操作数
-      if (e2[i].l1) e3[i].a <= latemux(e2[i].s1);
-      if (e2[i].l2) begin
-        if (e2[i].u.is_store) e3[i].c <= latemux(e2[i].s2);
-        else                  e3[i].b <= latemux(e2[i].s2);
-      end
-      wb_we[i] <= e3[i].u.rd_we && !is_long(e3[i].u) && !(e3[i].u.is_load && e3[i].mmio);
+      wb_we[i] <= e3[i].u.rd_we && !e3[i].lng && !e3[i].mm;
       wb_rd[i] <= e3[i].u.rd;
       wb_d[i]  <= r3[i];
     end
   end
-  function automatic logic [31:0] latemux(input logic [SELW-1:0] s);
-    latemux = '0;
-    for (int j = 0; j < W; j++) begin
-      if (s == SELW'(j))       latemux = r2x[j];
-      if (s == SELW'(W + j))   latemux = r3[j];
-      if (s == SELW'(2*W + j)) latemux = wb_d[j];
-    end
-  endfunction
 
   // 训练分支预测器
   always_comb begin
-    upd.v     = |(go3 & (W'(1) << lb3)) && e3[lb3].u.is_br;
-    upd.taken = tkx[lb3];
-    upd.mis   = tkx[lb3] != e3[lb3].u.pred;
-    upd.pc    = b3_pc;
+    upd.v     = |(go3 & ob3) && b3.is_br;
+    upd.taken = b3_tk;
+    upd.mis   = b3_tk != b3.pred;
+    upd.pc    = b3.pc;
     upd.hist  = fq3.hist;
-    upd.meta  = e3[lb3].u.meta;
+    upd.meta  = b3.meta;
   end
 
   // ============================================================ 写缓冲和数据口
   logic [31:0] c3;
+  logic        io3;
   always_comb begin
-    c3     = e3[lm3].c;
-    st3_v  = v_e3[lm3] && e3[lm3].u.is_store;
-    st3.io = e3[lm3].mmio;
+    c3 = '0; st3_v = 1'b0;
+    for (int i = 0; i < W; i++) if (om3[i]) begin c3 = c3 | e3[i].c; st3_v = st3_v | e3[i].u.is_store; end
+    st3.io = io3;
     st3.a  = ad3[31:2];
-    case (e3[lm3].u.f3[1:0])
-      2'd0:    begin st3.d = {4{c3[7:0]}};  st3.m = 4'b0001 << ad3[1:0]; end
-      2'd1:    begin st3.d = {2{c3[15:0]}}; st3.m = 4'b0011 << ad3[1:0]; end
-      default: begin st3.d = c3;            st3.m = 4'b1111; end
-    endcase
-    sb_push = st3_v && go3[lm3];
+    st3.m  = st_mask(f33, ad3[1:0]);
+    st3.d  = f33[1] ? c3 : f33[0] ? {2{c3[15:0]}} : {4{c3[7:0]}};
+    sb_push = st3_v && |(go3 & om3);
   end
+  always_ff @(posedge clk) io3 <= io2;
   logic sb_ram, nm_go, bus_done_st;
   assign sb_ram = sb_n != 0 && !sb[sb_h].io && !ld1;
   assign sb_pop = sb_ram || bus_done_st;
@@ -468,59 +518,70 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       if (nm_go) nice_mem_rsp_valid <= 1'b1;
       else if (nice_mem_rsp_ready) nice_mem_rsp_valid <= 1'b0;
     end
-    if (sb_push) sb[sb_t_] <= st3;
+    if (st3_v) sb[sb_t_] <= st3;               // 被取消的也写，反正 sb_t_ 不动，下次覆盖
   end
 
   // ============================================================ 长指令：OITF、除法、外设、NICE
   logic [ITAGW-1:0] tag_new;
-  logic             tag_free;
-  logic [2:0]       n_fly_long, n_fly_st, n_ot;
-  logic             div_req, div_done, div_ack, mm_busy, mm_done, mm_ack;
+  logic             tag_free, lg1, lg2;
+  logic [ITAGW:0]   n_ot;
+  logic             div_req, div_done, div_ack, mm_busy, mm_done, mm_ack, div_pend;
   logic [2:0]       div_f3;
   logic [31:0]      div_a, div_b, div_y, mm_data;
   logic [ITAGW-1:0] div_tag, mm_tag, lwb_tag;
   logic [31:0]      lwb_d;
-  logic             lwb_wr, div_pend;
+  logic             lwb_wr;
+  uop_t             l3;                        // E3 的长指令
+  logic [31:0]      l3_a, l3_b;
+  logic             mq_v, mq_we;               // 刚提交的外设读（打一拍再登记，后面的指令这时都已经取消了）
+  logic [4:0]       mq_rd;
   always_comb begin
-    tag_new = '0; tag_free = 1'b0; n_ot = '0;
-    for (int k = NTAG-1; k >= 0; k--) begin
-      if (!ot_v[k]) begin tag_new = ITAGW'(k); tag_free = 1'b1; end
-      n_ot = n_ot + 3'(ot_v[k]);
-    end
-    n_fly_long = '0; n_fly_st = '0; sys_fly = 1'b0; nice_out = |(ot_v & ot_nice); div_out = 1'b0;
+    tag_new = '0; tag_free = 1'b0;
+    for (int k = NTAG-1; k >= 0; k--) if (!ot_v[k]) begin tag_new = ITAGW'(k); tag_free = 1'b1; end
+    sys_fly = 1'b0; nice_out = |(ot_v & ot_nice); div_out = div_pend; lg1 = 1'b0; lg2 = 1'b0;
+    l3 = '0; l3_a = '0; l3_b = '0;
     for (int i = 0; i < W; i++) begin
-      n_fly_long = n_fly_long + 3'(v_e1[i] && is_long(e1[i].u)) + 3'(v_e2[i] && is_long(e2[i].u)) + 3'(v_e3[i] && is_long(e3[i].u));
-      n_fly_st   = n_fly_st + 3'(v_e1[i] && e1[i].u.is_store) + 3'(v_e2[i] && e2[i].u.is_store) + 3'(v_e3[i] && e3[i].u.is_store);
+      lg1 = lg1 | (v_e1[i] && e1[i].lng);
+      lg2 = lg2 | (v_e2[i] && e2[i].lng);
       if ((v_e1[i] && e1[i].u.is_sys) || (v_e2[i] && e2[i].u.is_sys) || (v_e3[i] && e3[i].u.is_sys)) sys_fly = 1'b1;
       if ((v_e1[i] && e1[i].u.is_nice) || (v_e2[i] && e2[i].u.is_nice) || (v_e3[i] && e3[i].u.is_nice)) nice_out = 1'b1;
       if ((v_e1[i] && e1[i].u.is_div) || (v_e2[i] && e2[i].u.is_div) || (v_e3[i] && e3[i].u.is_div)) div_out = 1'b1;
+      if (ol3[i]) begin l3 = l3 | e3[i].u; l3_a = l3_a | e3[i].a; l3_b = l3_b | e3[i].b; end
     end
-    if (div_pend) div_out = 1'b1;
-    tag_room = n_ot + n_fly_long < 3'(NTAG);
-    sb_room  = 4'(sb_n) + 4'(n_fly_st) < 4'(SB_N);
-    drained  = !(|v_e1) && !(|v_e2) && !(|v_e3) && !(|v_wb) && sb_n == 0 && n_ot == 0 && !lwb_v;
+    if (sys_w) sys_fly = 1'b1;
+    tag_room = n_ot + (ITAGW+1)'(lg1) + (ITAGW+1)'(lg2) + (ITAGW+1)'(long3) < (ITAGW+1)'(NTAG);
+    sb_room  = 4'(sb_n) + 4'(st1) + 4'(st2) + 4'(st3_v) < 4'(SB_N);
+    drained  = !(|v_e1) && !(|v_e2) && !(|v_e3) && !(|v_wb) && sb_n == 0 && n_ot == 0 && !lwb_v && !mq_v;
     mm_ok    = !mm_busy && sb_n == 0 && tag_free;
+  end
+  logic sys_w;                                 // CSR 指令在 WB
+  always_ff @(posedge clk) begin
+    sys_w <= !rst && (v_e3[0] && e3[0].u.is_sys);
+    sys_q <= !rst && sys_w;
   end
   assign lwb_wr = lwb_v && !(v_wb[W-1] && wb_we[W-1]);
   always_ff @(posedge clk) begin
-    if (rst) begin ot_v <= '0; busy <= '0; div_pend <= 1'b0; div_req <= 1'b0; ot_nice <= '0; ot_we <= '0; end
+    if (rst) begin ot_v <= '0; busy <= '0; div_pend <= 1'b0; div_req <= 1'b0; ot_nice <= '0; ot_we <= '0; n_ot <= '0; mq_v <= 1'b0; end
     else begin
-      div_req <= 1'b0;
-      if (long3 || mm_go) begin
+      div_req <= long3 && l3.is_div;
+      mq_v    <= mm_go;
+      n_ot    <= n_ot + (ITAGW+1)'(long3 || mq_v) - (ITAGW+1)'(lwb_wr);
+      if (long3 || mq_v) begin
         ot_v[tag_new]    <= 1'b1;
-        ot_nice[tag_new] <= long3 && e3[ll3].u.is_nice;
-        ot_we[tag_new]   <= long3 ? e3[ll3].u.rd_we : e3[lm3].u.rd_we;
-        ot_rd[tag_new]   <= long3 ? e3[ll3].u.rd : e3[lm3].u.rd;
-        if (long3 ? e3[ll3].u.rd_we : e3[lm3].u.rd_we) busy[long3 ? e3[ll3].u.rd : e3[lm3].u.rd] <= 1'b1;
+        ot_nice[tag_new] <= long3 && l3.is_nice;
+        ot_we[tag_new]   <= long3 ? l3.rd_we : mq_we;
+        ot_rd[tag_new]   <= long3 ? l3.rd : mq_rd;
+        if (long3 ? l3.rd_we : mq_we) busy[long3 ? l3.rd : mq_rd] <= 1'b1;
       end
-      if (long3 && e3[ll3].u.is_div) begin div_req <= 1'b1; div_pend <= 1'b1; end
-      if (div_ack) div_pend <= 1'b0;
+      if (long3 && l3.is_div) div_pend <= 1'b1;
+      else if (div_ack) div_pend <= 1'b0;
       if (lwb_wr) begin
         ot_v[lwb_tag] <= 1'b0;
         if (ot_we[lwb_tag]) busy[ot_rd[lwb_tag]] <= 1'b0;
       end
     end
-    if (long3 && e3[ll3].u.is_div) begin div_a <= e3[ll3].a; div_b <= e3[ll3].b; div_f3 <= e3[ll3].u.f3; div_tag <= tag_new; end
+    if (long3) begin div_a <= l3_a; div_b <= l3_b; div_f3 <= l3.f3; end
+    if (long3 && l3.is_div) div_tag <= tag_new;
   end
   logic div_busy_nc;
   div_unit u_div (.clk, .rst, .start(div_req), .f3(div_f3), .a(div_a), .b(div_b), .busy(div_busy_nc), .done(div_done), .ack(div_ack), .y(div_y));
@@ -535,17 +596,19 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   always_ff @(posedge clk) begin
     if (rst) begin bst <= B_IDLE; bus_req <= 1'b0; mm_req <= 1'b0; mm_done <= 1'b0; end
     else begin
-      if (mm_go) mm_req <= 1'b1;
+      if (mq_v) mm_req <= 1'b1;
       if (mm_ack) mm_done <= 1'b0;
       case (bst)
         B_IDLE:
           if (mm_req) begin bst <= B_RD; bus_req <= 1'b1; bus_we <= 1'b0; mm_req <= 1'b0; end
-          else if (sb_n != 0 && sb[sb_h].io && !mm_go) begin bst <= B_WR; bus_req <= 1'b1; bus_we <= 1'b1; end
+          else if (sb_n != 0 && sb[sb_h].io) begin bst <= B_WR; bus_req <= 1'b1; bus_we <= 1'b1; end
         B_RD: if (bus_ack) begin bst <= B_IDLE; bus_req <= 1'b0; mm_done <= 1'b1; end
         default: if (bus_ack) begin bst <= B_IDLE; bus_req <= 1'b0; end
       endcase
     end
-    if (mm_go) begin mm_addr <= ad3; mm_f3 <= e3[lm3].u.f3; mm_tag <= tag_new; end
+    if (!mm_busy) begin mm_addr <= ad3; mm_f3 <= f33; end        // mq_v 那一拍 mm_busy 已经是 1，之后保持
+    for (int i = 0; i < W; i++) if (v_e3[i] && e3[i].mm) begin mq_rd <= e3[i].u.rd; mq_we <= e3[i].u.rd_we; end
+    if (mq_v) mm_tag <= tag_new;
     if (bst == B_RD && bus_ack) mm_data <= ld_ext(bus_rdata, mm_addr[1:0], mm_f3);
     if (bst == B_IDLE) begin
       bus_addr  <= mm_req ? mm_addr : {sb[sb_h].a, 2'b00};
@@ -553,7 +616,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       bus_wstrb <= sb[sb_h].m;
     end
   end
-  assign mm_busy = mm_req || bst != B_IDLE || mm_done;
+  assign mm_busy = mq_v || mm_req || bst != B_IDLE || mm_done;
 
   // NICE 请求队列：提交以后才发给协处理器，发之前等写缓冲排空
   typedef struct packed { logic [31:0] i, a, b; logic [ITAGW-1:0] t; } nq_t;
@@ -561,7 +624,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [ITAGW-1:0] nq_h, nq_t_;
   logic [ITAGW:0]   nq_n;
   logic             nq_push, nq_pop;
-  assign nq_push = long3 && e3[ll3].u.is_nice;
+  assign nq_push = long3 && l3.is_nice;
   assign nice_req_valid = nq_n != 0 && sb_n == 0;
   assign nq_pop  = nice_req_valid && nice_req_ready;
   assign nice_req_inst = nq[nq_h].i; assign nice_req_rs1 = nq[nq_h].a; assign nice_req_rs2 = nq[nq_h].b; assign nice_req_itag = nq[nq_h].t;
@@ -572,7 +635,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
       if (nq_pop)  nq_h  <= nq_h + 1'b1;
       nq_n <= nq_n + (ITAGW+1)'(nq_push) - (ITAGW+1)'(nq_pop);
     end
-    if (nq_push) nq[nq_t_] <= '{i: e3[ll3].u.insn, a: e3[ll3].a, b: e3[ll3].b, t: tag_new};
+    if (long3) nq[nq_t_] <= '{i: l3.insn, a: l3_a, b: l3_b, t: tag_new};
   end
 
   // 长指令写回：三个来源选一个，先锁存再写
@@ -604,14 +667,35 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     for (int i = 0; i < W; i++) ncommit = ncommit + CW'(v_wb[i]);
   end
   always_ff @(posedge clk) begin
-    ev[0] <= (upd.v && upd.mis) || jmis3;               // 分支、间接跳转猜错
-    ev[1] <= win_v[0] && nissue == 0;                   // 有指令但是发不出去
+    ev[0] <= (upd.v && upd.mis) || b3_jm;               // 分支、间接跳转猜错
+    ev[1] <= win_v[0] && !issue[0];                   // 有指令但是发不出去
     ev[2] <= !win_v[0];                                 // 前端没有指令
     ev[3] <= upd.v;                                     // 提交的条件分支
   end
+  // CSR 的写、异常入口、mret 都打一拍，在 WB 生效。CSR 指令和 mret 单独走，不会被取消
+  logic        trap, trap_q, csr_we, mret_q;
+  logic [5:0]  trap_cause, cause_q;
+  logic [31:0] trap_pc, trap_tval, epc_q, tval_q, csr_wd3, csr_wd4;
+  logic [11:0] csr_wa;
+  always_comb begin
+    logic older;
+    older = 1'b0; trap = 1'b0; trap_cause = '0; trap_pc = '0; trap_tval = '0;
+    for (int i = 0; i < W; i++) begin
+      if (v_e3[i] && e3[i].kill && !older) begin trap = 1'b1; trap_cause = trap_cause | e3[i].u.cause; trap_pc = trap_pc | e3[i].u.pc; trap_tval = trap_tval | e3[i].r; end
+      older = older | trig3[i];
+    end
+  end
+  always_ff @(posedge clk) begin
+    trap_q  <= trap && !rst;
+    cause_q <= trap_cause; epc_q <= trap_pc; tval_q <= trap_tval;
+    mret_q  <= !rst && v_e3[0] && e3[0].u.is_sys && e3[0].u.insn == 32'h3020_0073;
+    csr_we  <= !rst && v_e3[0] && e3[0].u.is_sys && e3[0].u.insn[6:0] == 7'b1110011 && e3[0].u.f3 != 3'd0 && (e3[0].u.f3[1:0] == 2'd1 || e3[0].u.insn[19:15] != 0);
+    csr_wa  <= e3[0].u.insn[31:20];
+    csr_wd3 <= csr_wd2; csr_wd4 <= csr_wd3;
+  end
   csr_unit u_csr (
-    .clk, .rst, .ra(e2[0].u.insn[31:20]), .rd(csr_rd), .we(csr_we), .wa(e3[0].u.insn[31:20]), .wd(csr_wd3),
-    .trap, .cause(trap_cause), .epc(trap_pc), .tval(trap_tval), .mret(mret3), .ncommit, .ev, .msip, .mtip, .meip, .mtime,
+    .clk, .rst, .ra(e2[0].u.insn[31:20]), .rd(csr_rd), .we(csr_we), .wa(csr_wa), .wd(csr_wd4),
+    .trap(trap_q), .cause(cause_q), .epc(epc_q), .tval(tval_q), .mret(mret_q), .ncommit, .ev, .msip, .mtip, .meip, .mtime,
     .irq, .irq_cause, .mtvec, .mepc);
 
   // ============================================================ 仿真比对
@@ -619,7 +703,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     for (int i = 0; i < W; i++) begin
       trc[i].pc    <= e3[i].u.pc;
       trc[i].insn  <= e3[i].u.insn;
-      trc[i].pend  <= is_long(e3[i].u) || (e3[i].u.is_load && e3[i].mmio);
+      trc[i].pend  <= e3[i].lng || e3[i].mm;
       trc[i].st    <= e3[i].u.is_store;
       trc[i].addr  <= ad3;
       trc[i].wdata <= st3.d;
