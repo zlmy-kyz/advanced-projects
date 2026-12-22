@@ -148,18 +148,24 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     for (int t = 0; t < NTAG; t++) if (ot_v[t] && ot_we[t] && ot_rd[t] == x) wait_long = 1'b1;
   endfunction
   always_comb begin
-    logic [4:0] rs;
-    logic       hit;
-    rs = '0; hit = 1'b0;
+    logic [4:0]     rs;
+    logic [2*W-1:0] mx;
+    logic [W-1:0]   ma, mb, mc;
+    rs = '0; mx = '0; ma = '0; mb = '0; mc = '0;
     for (int p = 0; p < 2*W; p++) begin
       for (int s = 0; s < 2; s++) begin
         rs = (s == 0) ? ext[p].rs1 : ext[p].rs2;
-        hit = 1'b0;
-        sx[p][s] = '0; s1x[p][s] = '0; s2x[p][s] = '0; s3x[p][s] = '0;
-        for (int q = 2*W-1; q >= 0; q--) if (q < p) begin sx[p][s][q] = !hit && ext[q].rd_we && ext[q].rd == rs; hit = hit | (ext[q].rd_we && ext[q].rd == rs); end
-        for (int i = W-1; i >= 0; i--) begin s1x[p][s][i] = !hit && w1[i] && e1[i].u.rd == rs; hit = hit | (w1[i] && e1[i].u.rd == rs); end
-        for (int i = W-1; i >= 0; i--) begin s2x[p][s][i] = !hit && w2[i] && e2[i].u.rd == rs; hit = hit | (w2[i] && e2[i].u.rd == rs); end
-        for (int i = W-1; i >= 0; i--) begin s3x[p][s][i] = !hit && w3[i] && e3[i].u.rd == rs; hit = hit | (w3[i] && e3[i].u.rd == rs); end
+        mx = '0; ma = '0; mb = '0; mc = '0;
+        for (int q = 0; q < p; q++) mx[q] = ext[q].rd_we && ext[q].rd == rs;
+        for (int i = 0; i < W; i++) begin
+          ma[i] = w1[i] && e1[i].u.rd == rs; mb[i] = w2[i] && e2[i].u.rd == rs; mc[i] = w3[i] && e3[i].u.rd == rs; end
+        // 同一级里选最年轻的（编号最大的），再按级从年轻到老排除
+        for (int q = 0; q < 2*W; q++) sx[p][s][q] = mx[q] && !(|(mx >> (q + 1)));
+        for (int i = 0; i < W; i++) begin
+          s1x[p][s][i] = ma[i] && !(|(ma >> (i + 1))) && !(|mx);
+          s2x[p][s][i] = mb[i] && !(|(mb >> (i + 1))) && !(|mx) && !(|ma);
+          s3x[p][s][i] = mc[i] && !(|(mc >> (i + 1))) && !(|mx) && !(|ma) && !(|mb);
+        end
         bsx[p][s] = wait_long(rs);
       end
       wawx[p] = wait_long(ext[p].rd);
@@ -307,7 +313,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     for (int i = 0; i < W; i++) begin
       kill1[i] = rd1_v;                        // 前面的分支猜错，后面的取消
       if (v_e1[i] && e1[i].u.is_br) begin
-        rd1_pc = rd1_pc | e1[i].u.alt; fq_ra1 = fq_ra1 | e1[i].u.pkt; br1_pc = br1_pc | e1[i].u.pc; br1_tk = br1_tk | tk1[i];
+        rd1_pc = rd1_pc | e1[i].u.alt; fq_ra1 = fq_ra1 | e1[i].u.pkt; br1_pc = br1_pc | e1[i].u.pc; br1_tk = br1_tk | !e1[i].u.pred;
         if (!e1[i].late && tk1[i] != e1[i].u.pred) rd1_v = 1'b1;
       end
       if (v_e1[i] && is_mem(e1[i].u)) begin ma1 = ma1 | e1[i].a; mb1 = mb1 | e1[i].b; f31 = f31 | e1[i].u.f3; end
@@ -404,9 +410,11 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     sysop = e2[i].u.is_sys && e2[i].u.insn[6:0] == 7'b1110011;
     ex    = e2[i].u.exc;
     n3[i].r = sysop ? csr_rd : e2[i].u.is_load ? ld2 : e2[i].r;
-    if (is_mem(e2[i].u) && bad2)                  begin ex = 1'b1; n3[i].u.cause = e2[i].u.is_load ? 6'd4 : 6'd6; n3[i].r = e2[i].r; end
-    if (e2[i].u.is_jalr && e2[i].u.alt[1])        begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.alt; end
-    if (e2[i].u.is_br && e2[i].u.is_sys && e2[i].taken) begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.imm; end   // 分支目标没对齐（单独发射）
+    if (ex) n3[i].r = e2[i].u.cause == 6'd2 ? e2[i].u.insn : (e2[i].u.cause == 6'd1 || e2[i].u.cause == 6'd3) ? e2[i].u.pc
+                    : e2[i].u.cause == 6'd0 ? e2[i].u.imm : 32'd0;
+    else if (is_mem(e2[i].u) && bad2)             begin ex = 1'b1; n3[i].u.cause = e2[i].u.is_load ? 6'd4 : 6'd6; n3[i].r = e2[i].r; end
+    else if (e2[i].u.is_jalr && e2[i].u.alt[1])   begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.alt; end
+    else if (e2[i].u.is_br && e2[i].u.is_sys && e2[i].taken) begin ex = 1'b1; n3[i].u.cause = 6'd0; n3[i].r = e2[i].u.imm; end   // 分支目标没对齐（单独发射）
     n3[i].kill = ex;
     n3[i].u.exc = ex;
     n3[i].jmis = e2[i].u.is_jalr && e2[i].u.alt != fq2.npc;
@@ -472,7 +480,7 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
     b3_ret  = !b3_link && (b3.insn[19:15] == 5'd1 || b3.insn[19:15] == 5'd5);
     if (rd3_v) begin
       redir_fix  = b3_v;
-      redir_hist = b3_tk ? hist_push(fq3.hist, b3.pc, b3_rt) : fq3.hist;
+      redir_hist = (!b3.pred || b3.is_jalr) ? hist_push(fq3.hist, b3.pc, b3_rt) : fq3.hist;
       redir_ras  = !b3.is_jalr ? fq3.ras : b3_link ? fq3.ras + 1'b1 : b3_ret ? fq3.ras - 1'b1 : fq3.ras;
     end else begin
       redir_fix  = rd1_v;
@@ -560,7 +568,8 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
 
   // ============================================================ 长指令：OITF、除法、外设、NICE
   logic [ITAGW-1:0] tag_new;
-  logic             tag_free, lg1, lg2;
+  logic             tag_free;
+  logic [2:0]       stq, lgq;
   logic [ITAGW:0]   n_ot;
   logic             div_req, div_done, div_ack, mm_busy, mm_done, mm_ack, div_pend;
   logic [2:0]       div_f3;
@@ -574,25 +583,37 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   always_comb begin
     tag_new = '0; tag_free = 1'b0;
     for (int k = NTAG-1; k >= 0; k--) if (!ot_v[k]) begin tag_new = ITAGW'(k); tag_free = 1'b1; end
-    sys_fly = 1'b0; nice_out = |(ot_v & ot_nice); div_out = div_pend; lg1 = 1'b0; lg2 = 1'b0;
+    sys_fly = 1'b0; nice_out = |(ot_v & ot_nice); div_out = div_pend;
     l3 = '0; l3_a = '0; l3_b = '0;
     for (int i = 0; i < W; i++) begin
-      lg1 = lg1 | (v_e1[i] && e1[i].lng);
-      lg2 = lg2 | (v_e2[i] && e2[i].lng);
       if ((v_e1[i] && e1[i].u.is_sys) || (v_e2[i] && e2[i].u.is_sys) || (v_e3[i] && e3[i].u.is_sys)) sys_fly = 1'b1;
       if ((v_e1[i] && e1[i].u.is_nice) || (v_e2[i] && e2[i].u.is_nice) || (v_e3[i] && e3[i].u.is_nice)) nice_out = 1'b1;
       if ((v_e1[i] && e1[i].u.is_div) || (v_e2[i] && e2[i].u.is_div) || (v_e3[i] && e3[i].u.is_div)) div_out = 1'b1;
       if (ol3[i]) begin l3 = l3 | e3[i].u; l3_a = l3_a | e3[i].a; l3_b = l3_b | e3[i].b; end
     end
     if (sys_w) sys_fly = 1'b1;
-    tag_room = n_ot + (ITAGW+1)'(lg1) + (ITAGW+1)'(lg2) + (ITAGW+1)'(long3) < (ITAGW+1)'(NTAG);
-    sb_room  = 4'(sb_n) + 4'(st1) + 4'(st2) + 4'(st3_v) < 4'(SB_N);
+    tag_room = room4(n_ot, lgq);
+    sb_room  = room4(sb_n, stq);
     drained  = !(|v_e1) && !(|v_e2) && !(|v_e3) && !(|v_wb) && sb_n == 0 && n_ot == 0 && !lwb_v && !mq_v;
     mm_ok    = !mm_busy && sb_n == 0 && tag_free;
   end
   always_ff @(posedge clk) begin
     sys_w <= !rst && (v_e3[0] && e3[0].u.is_sys);
     sys_q <= !rst && sys_w;
+  end
+  // 已占 n 项（0..4），路上还有 f 里那么多，再来一条放得下吗
+  function automatic logic room4(input logic [2:0] n, input logic [2:0] f);
+    logic f1, f2, f3;                          // 路上至少 1、2、3 条
+    f1 = |f; f2 = (f[0] & f[1]) | (f[0] & f[2]) | (f[1] & f[2]); f3 = &f;
+    case (n) 3'd0: room4 = 1'b1; 3'd1: room4 = !f3; 3'd2: room4 = !f2; 3'd3: room4 = !f1; default: room4 = 1'b0; endcase
+  endfunction
+  // 各级有没有 store / 长指令（被取消的也先算上，最多多等几拍）
+  always_ff @(posedge clk) begin
+    logic si, li;
+    si = 1'b0; li = 1'b0;
+    for (int i = 0; i < W; i++) begin si = si | (issue[i] && win[i].is_store); li = li | (issue[i] && is_long(win[i])); end
+    if (rst) begin stq <= '0; lgq <= '0; end
+    else begin stq <= {stq[1:0], si}; lgq <= {lgq[1:0], li}; end
   end
   assign lwb_wr = lwb_v && !(v_wb[W-1] && wb_we[W-1]);
   always_ff @(posedge clk) begin
@@ -719,8 +740,8 @@ module core import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   always_ff @(posedge clk) begin
     trap_q  <= trap && !rst;
     cause_q <= trap_cause; epc_q <= trap_pc; tval_q <= trap_tval;
-    mret_q  <= !rst && v_e3[0] && e3[0].u.is_sys && e3[0].u.insn == 32'h3020_0073;
-    csr_we  <= !rst && v_e3[0] && e3[0].u.is_sys && e3[0].u.insn[6:0] == 7'b1110011 && e3[0].u.f3 != 3'd0 && (e3[0].u.f3[1:0] == 2'd1 || e3[0].u.insn[19:15] != 0);
+    mret_q  <= !rst && v_e3[0] && !e3[0].kill && e3[0].u.is_sys && e3[0].u.insn == 32'h3020_0073;
+    csr_we  <= !rst && v_e3[0] && !e3[0].kill && e3[0].u.is_sys && e3[0].u.insn[6:0] == 7'b1110011 && e3[0].u.f3 != 3'd0 && (e3[0].u.f3[1:0] == 2'd1 || e3[0].u.insn[19:15] != 0);
     csr_wa  <= e3[0].u.insn[31:20];
     csr_wd3 <= csr_wd2; csr_wd4 <= csr_wd3;
   end

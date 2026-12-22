@@ -38,7 +38,7 @@ module decoder import rv_pkg::*; (
     case (op)
       7'b0110111: begin u.is_alu = 1; u.rd_we = 1; u.b_imm = 1; u.imm = {i[31:12], 12'd0}; end            // lui
       7'b0010111: begin u.is_alu = 1; u.rd_we = 1; u.b_imm = 1; u.imm = e.tgt; end                        // auipc（F2 已经算好）
-      7'b1101111: begin u.is_jal = 1; u.rd_we = 1; u.b_imm = 1; u.alt = e.pc + 32'd4; u.alu.rsel = R_LINK; end
+      7'b1101111: begin u.is_jal = 1; u.rd_we = 1; u.b_imm = 1; u.imm = e.tgt; u.alt = e.pc + 32'd4; u.alu.rsel = R_LINK; end
       7'b1100111: begin u.is_jalr = 1; u.rd_we = 1; u.use1 = 1; u.b_imm = 1; u.alt = e.pc + 32'd4; u.alu.rsel = R_LINK; ill = f3 != 0; end
       7'b1100011: begin u.is_br = 1; u.use1 = 1; u.use2 = 1; u.alu.sub = 1; u.alu.uns = f3[1]; u.imm = e.tgt; u.is_sys = e.tgt[1]; ill = f3[2:1] == 2'b01; end   // 目标没对齐的分支单独发射
       7'b0000011: begin u.is_load = 1; u.rd_we = 1; u.use1 = 1; u.b_imm = 1; ill = f3 == 3'd3 || f3 >= 3'd6; end
@@ -107,8 +107,8 @@ module decoder import rv_pkg::*; (
       7'b1110011: begin
         u.is_sys = 1;
         if (f3 == 3'd0) begin
-          if (i == 32'h0000_0073)      begin u.exc = 1; u.cause = 6'd11; u.imm = '0; end
-          else if (i == 32'h0010_0073) begin u.exc = 1; u.cause = 6'd3;  u.imm = e.pc; end
+          if (i == 32'h0000_0073)      begin u.exc = 1; u.cause = 6'd11; end
+          else if (i == 32'h0010_0073) begin u.exc = 1; u.cause = 6'd3; end
           else ill = !(i == 32'h3020_0073 || i == 32'h1050_0073);
         end else begin
           u.rd_we = 1; u.use1 = !f3[2]; u.b_imm = 1;
@@ -118,13 +118,10 @@ module decoder import rv_pkg::*; (
       end
       default: ill = 1;
     endcase
-    if (u.is_jal && e.tgt[1]) begin u.exc = 1; u.cause = 6'd0; u.imm = e.tgt; end      // 跳转目标没有按 4 字节对齐
-    if (ill)     begin u.exc = 1; u.cause = 6'd2; u.imm = i; end
-    if (e.fault) begin u.exc = 1; u.cause = 6'd1; u.imm = e.pc; end
-    if (u.exc) begin                                      // 异常：不做任何事，带着原因和 tval（放在 imm 里）往下走
-      u.is_alu = 1; u.is_br = 0; u.is_jal = 0; u.is_jalr = 0; u.is_load = 0; u.is_store = 0; u.is_mul = 0; u.is_div = 0; u.is_nice = 0; u.is_sys = 0;
-      u.rd_we = 0; u.use1 = 0; u.use2 = 0; u.b_imm = 1; u.alu = '0; u.alu.rsel = R_SUM;
-    end
+    // 异常只打标记，其他字段照旧（带异常的指令到 E3 一定被取消，tval 在 E2 按原因取）。这样 ill 不会串进后面所有输出
+    if (u.is_jal && e.tgt[1]) begin u.exc = 1; u.cause = 6'd0; end      // 跳转目标没有按 4 字节对齐
+    if (ill)     begin u.exc = 1; u.cause = 6'd2; end
+    if (e.fault) begin u.exc = 1; u.cause = 6'd1; u.is_div = 0; u.is_nice = 0; end
     if (rd == 0) u.rd_we = 0;
     if (!u.use1) u.rs1 = '0;
     if (!u.use2) u.rs2 = '0;

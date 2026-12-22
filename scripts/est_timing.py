@@ -5,7 +5,7 @@
 import json, math, sys, re, os, argparse
 from collections import defaultdict
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ap = argparse.ArgumentParser(); ap.add_argument("-n", type=int, default=12); ap.add_argument("--json", default=os.path.join(ROOT, "build/syn/flat.json")); ap.add_argument("-v", action="store_true"); a = ap.parse_args()
+ap = argparse.ArgumentParser(); ap.add_argument("-n", type=int, default=12); ap.add_argument("--json", default=os.path.join(ROOT, "build/syn/flat.json")); ap.add_argument("-v", action="store_true"); ap.add_argument("--to", default=""); ap.add_argument("--frm", default=""); a = ap.parse_args()
 m = json.load(open(a.json))["modules"]; top = next(v for k, v in m.items() if v.get("attributes", {}).get("top") or k == "soc")
 cells = top["cells"]; name = {}
 for n, v in sorted(top["netnames"].items(), key=lambda kv: (kv[1].get("hide_name", 0), len(kv[0]))):
@@ -75,11 +75,13 @@ seen = set(); k = 0
 for v, b, cn, p in ends:
     ph = path(b); c = cells[cn]; q = c["connections"].get("Q", [None])[0]; en = name.get(q) or (c["type"] + "." + p + " " + cn[-30:])
     st = name.get(ph[0], "?"); sd = drv.get(ph[0]); st = st if st != "?" else (cells[sd[0]]["type"] if sd else "?")
+    if a.to not in en or a.frm not in st: continue
     key = (strip(st), strip(en))
     if key in seen: continue
     seen.add(key); k += 1
     lv = sum(1 for x in ph if x in drv and cells[drv[x][0]]["type"].startswith("LUT"))
     print(f"{v:6.2f} ns  LUT {lv:2d} 级   {st}  →  {en} ({p})")
     if a.v:
-        mid = [name[x] for x in ph[1:-1] if x in name]; print("            经过：", " > ".join(mid[:14]))
+        for x in ph:
+            d = drv.get(x); print("       %6.2f  %-9s 扇出 %-4d %s" % (at(x), cells[d[0]]["type"] if d else "-", fan[x], name.get(x, "")))
     if k >= a.n: break
