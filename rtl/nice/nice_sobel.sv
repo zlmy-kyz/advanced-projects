@@ -185,11 +185,14 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
     for (int g = 0; g < 2; g++) for (int i = 0; i < 4; i++) for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++)
       m1[g][i][3*r+c] <= 13'($signed(k[g][3*r+c]) * $signed({1'b0, px[r][i+c]}));
   end
-  // ---- 第 2 级：累加 ----
+  // ---- 第 2 级：累加。每 3 个一组分两层加 ----
+  // keep 不能去掉：没有它，Vivado 会把两层合并成一个 9 输入加法器，再拆成一长串进位链（全设计最长路径）
   logic signed [1:0][3:0][15:0] s2, s2_c;
+  (* keep = "true" *) logic signed [1:0][3:0][2:0][15:0] s2_t;   // 每行 3 个乘积的和
   always_comb for (int g = 0; g < 2; g++) for (int i = 0; i < 4; i++) begin
-    s2_c[g][i] = '0;
-    for (int j = 0; j < 9; j++) s2_c[g][i] = s2_c[g][i] + 16'($signed(m1[g][i][j]));
+    for (int r = 0; r < 3; r++)
+      s2_t[g][i][r] = 16'($signed(m1[g][i][3*r])) + 16'($signed(m1[g][i][3*r+1])) + 16'($signed(m1[g][i][3*r+2]));
+    s2_c[g][i] = s2_t[g][i][0] + s2_t[g][i][1] + s2_t[g][i][2];
   end
   always_ff @(posedge clk) begin v2 <= v1 && !rst; c2 <= c1; z2 <= z1; s2 <= s2_c; end
   // ---- 第 3 级：取绝对值相加、饱和、阈值 ----

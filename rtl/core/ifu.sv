@@ -197,7 +197,7 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
   logic [FBW:0]       occ;
   logic               empty;                    // occ == 0，单独存一位
   logic [W-1:0]       occ_ge;                   // occ > i
-  logic [3:0][FBW-3:0] rap;                     // 每个 bank 的读地址
+  (* max_fanout = 40 *) logic [3:0][FBW-3:0] rap;   // 每个 bank 的读地址（一位要带 200 多个 LUTRAM，让综合复制几份）
   always_comb for (int i = 0; i < 4; i++)
     e2[i] = '{pc: pcs2[i], insn: ins2[i], tgt: tgt2[i], pred: tk2[i], meta: tm2[i], pkt: pkt2, fault: fault2};
 
@@ -207,13 +207,14 @@ module ifu import rv_pkg::*; #(parameter logic [31:0] RESET_PC = RAM_BASE) (
 
   uop_t [3:0] rq;                             // 每个 bank 从头指针往后读到的那一项
   for (genvar b = 0; b < 4; b++) begin : g_fb
-    (* ram_style = "distributed" *) uop_t mem [0:FB_N/4-1];
+    // 存成普通位向量：Vivado 2019.2 会把 struct 数组做成寄存器（Synth 8-5858），不理会 ram_style
+    (* ram_style = "distributed" *) logic [$bits(uop_t)-1:0] mem [0:FB_N/4-1];
     logic [1:0] ws;
     logic [FBW-1:0] wa;
     assign ws = 2'(b) - tail[1:0];            // 这个 bank 存包里的第几条
     assign wa = tail + FBW'(ws);
     always_ff @(posedge clk) if (v2) mem[wa[FBW-1:2]] <= u2[ws];
-    assign rq[b] = mem[rap[b]];
+    assign rq[b] = uop_t'(mem[rap[b]]);
   end
   always_comb for (int i = 0; i < W; i++) begin
     if (!empty) begin

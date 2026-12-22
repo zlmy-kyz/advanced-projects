@@ -1,0 +1,4 @@
+# 脚本要在 Linux / WSL 里跑，工作区一律用 LF；.bat 保持原样（CRLF）
+* text=auto eol=lf
+*.bat -text
+*.bin binary
