@@ -8,8 +8,8 @@
 | Sobel 320×240，协处理器比软件快 | 26.7 倍 | 29.1 倍 | RTL 仿真 |
 | riscv-tests | 93 / 93 | 93 / 93 | RTL 仿真，跳过 3 项（见 docs/verification.md） |
 | **板上 CoreMark 总分** | **750.8**（7.508 CoreMark/MHz，跑 14 秒） | 没测 | PYNQ-Z2 实测，GCC 13.2.0 |
-| 频率 | 100 MHz（WNS 0.000，WHS +0.029 ns） | 没测 | Vivado 2019.2 布线后 |
-| 面积（LUT / FF / BRAM / DSP） | 25,026 / 8,611 / 72 / 8 | 没测 | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
+| 频率 | 100 MHz（WNS 0.000，WHS +0.029 ns） | 105.3 MHz（WNS +0.049，WHS +0.031 ns） | Vivado 2019.2 布线后 |
+| 面积（LUT / FF / BRAM / DSP） | 25,026 / 8,611 / 72 / 8 | 19,748 / 7,297 / 72 / 8 | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
 
 板上六项测试（hello、echo、irq、ctest、sobel、coremark）连跑三遍全部通过，报告在 [results/board_report.md](results/board_report.md)。报告里的 Sobel 加速比是 23.0 倍，因为用的是另一张图：协处理器同样是 40,332 拍，软件在那张图上更快；板上跑和仿真相同的那张图也是 26.7 倍。
 
@@ -23,7 +23,7 @@
 | 3 | 工具链、riscv-tests、自写 C 测试、逐字节比对 | 完成 | `scripts/`、`tests/`、`sw/ctest/` |
 | 4 | NICE 四通道、itag 跟踪、Sobel | 完成 | `rtl/nice/` |
 | 5 | 软硬件对比：加速比、周期数 | 完成，板上实测和仿真一致 | `sw/sobel/` |
-| 5 | Fmax、LUT/FF/DSP/BRAM | 三发完成，双发没测 | `fpga/flow.tcl` 自动统计 |
+| 5 | Fmax、LUT/FF/DSP/BRAM | 完成（双发没上过板） | `fpga/flow.tcl` 自动统计 |
 | 6 | 后端（选做） | 没开始，FPGA 版通过以后单独定 sky130 版 | |
 
 ## 上板
