@@ -1,0 +1,11 @@
+quicksort  f8014468 -2144452536 2144991848
+mergesort  4fc1518f 0 997
+matmul     9ef2e8e5
+divide     5a7bba2d
+int64      94b2764699498e7d
+struct     ba8d7c3c
+dispatch   2003064409
+isqrt      17464184
+ackermann  15, queens 40
+string     cxhsswqdqzotywamfyokdpmcdapudkxlgtgmzanignjikqzogvzlnyezskhaplv
+narrow     127 31636 4 63928

@@ -1,4 +1,5 @@
 build/
+results/test_input.png
 __pycache__/
 *.pyc
 *.vcd
