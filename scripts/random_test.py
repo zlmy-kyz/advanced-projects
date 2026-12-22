@@ -51,8 +51,21 @@ class Gen:
         s.e("addi x29, x29, -1"); s.e(f"bnez x29, {l}")
     def call(s):
         f = f"F{s.r.randrange(4)}"; s.funcs.append(f)
-        if s.r.random() < 0.7: s.e(f"call {f}")
+        k = s.r.random()
+        if k < 0.4: s.e(f"jal x1, {f}")
+        elif k < 0.7: s.e(f"call {f}")
         else: s.e(f"la x28, {f}"); s.e("jalr x1, 0(x28)")
+    def jump(s):                          # 带返回地址的直接跳转，跳过几条
+        l = s.L(); s.e(f"jal {s.reg()}, {l}")
+        for _ in range(s.r.randrange(0, 4)): s.simple()
+        s.o.append(l + ":"); s.simple()
+    def storm(s):                         # 对一两个字密集读写：load 占住端口，多个 store 堆在写缓冲里，考验前递
+        w = s.r.randrange(-32, 31) * 4
+        for _ in range(s.r.randrange(4, 16)):
+            o = w + s.r.choice([0, 0, 0, 4])
+            if s.r.random() < 0.5: m, a = s.r.choice(ST); s.e(f"{m} {s.src()}, {o + s.r.randrange(0, 4, a)}(x2)")
+            else: m, a = s.r.choice(LD); s.e(f"{m} {s.reg()}, {(o if s.r.random() < .6 else s.r.randrange(-32, 31) * 4) + s.r.randrange(0, 4, a)}(x2)")
+            if s.r.random() < 0.2: s.simple()
     def table(s):                         # 间接跳转
         ls = [s.L() for _ in range(4)]; end = s.L(); t = s.L()
         s.e(f"andi x28, {s.reg()}, 3"); s.e(f"la x30, {t}"); s.e("sh2add x28, x28, x30"); s.e("lw x28, 0(x28)"); s.e("jr x28")
@@ -97,8 +110,8 @@ class Gen:
             f = r.randrange(0, h + 1); s.e(f"li x28, {f}"); s.e(f"li x30, {r.randrange(0, h - f + 2)}"); I(3, 7, s.reg(), "x28", "x30")
             for _ in range(r.randrange(0, 6)): (s.simple() if r.random() < .7 else I(4, 7, s.reg(), s.src(), s.src()))
     def program(s, blocks):
-        kinds = [s.simple, s.indirect, s.branch, s.loop, s.call, s.table, s.trap, s.csr, s.mmio, s.smc, s.nice]
-        wt = [40, 6, 14, 6, 4, 2, 2, 3, 3, 1, 4]
+        kinds = [s.simple, s.indirect, s.branch, s.loop, s.call, s.table, s.trap, s.csr, s.mmio, s.smc, s.nice, s.jump, s.storm]
+        wt = [40, 6, 14, 6, 4, 2, 2, 3, 3, 1, 4, 3, 5]
         for _ in range(blocks): s.r.choices(kinds, wt)[0]()
         body = s.o; s.o = []; r = s.r
         for f in range(4):
