@@ -22,10 +22,10 @@ module soc import rv_pkg::*; #(
 );
   logic [3:0][RAM_AW-5:0] im_addr;
   logic [3:0][31:0]       im_rdata;
-  logic                   dm_en;
-  logic [3:0]             dm_we;
+  logic [3:0][3:0]        dm_we;
   logic [RAM_AW-3:0]      dm_addr;
-  logic [31:0]            dm_wdata, dm_rdata;
+  logic [31:0]            dm_wdata;
+  logic [3:0][31:0]       dm_q;
   tcm u_ram (.*);
 
   logic                   bus_req, bus_we, bus_ack;
@@ -51,8 +51,13 @@ module soc import rv_pkg::*; #(
     .MASK({32'hFFFF_0000, 32'hFFFF_F000, 32'hFFFF_F000})) u_apb (
     .clk, .rst, .req(bus_req), .we(bus_we), .addr(bus_addr), .wdata(bus_wdata), .wstrb(bus_wstrb), .ack(bus_ack), .rdata(bus_rdata),
     .psel, .penable, .pwrite, .paddr, .pwdata, .pstrb, .pready, .prdata);
-  uart #(.DIV_RST((int'(CLK_HZ) + BAUD / 2) / BAUD - 1)) u_uart (.clk, .rst, .psel(psel[0]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[0]), .prdata(prdata[0]),
+  // 随频率变的常数只有两个：可读的频率值、串口分频的复位值。放进带初值、不许优化的寄存器，综合出来的网表就和频率无关，
+  // 布完线以后还能换频率（改 MMCM 分频和这些初值，见 fpga/flow.tcl 的 ap_retarget）
+  (* dont_touch = "true" *) logic [31:0] k_hz  = CLK_HZ;
+  (* dont_touch = "true" *) logic [15:0] k_div = 16'((int'(CLK_HZ) + BAUD / 2) / BAUD - 1);
+  always_ff @(posedge clk) begin k_hz <= k_hz; k_div <= k_div; end
+  uart u_uart (.clk, .rst, .div_rst(k_div), .psel(psel[0]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[0]), .prdata(prdata[0]),
     .rxd(uart_rxd), .txd(uart_txd), .irq(meip));
-  gpio #(.CLK_HZ(CLK_HZ)) u_gpio (.clk, .rst, .psel(psel[1]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[1]), .prdata(prdata[1]), .btn, .sw, .led);
+  gpio u_gpio (.clk, .rst, .clk_hz(k_hz), .psel(psel[1]), .penable, .pwrite, .paddr(paddr[7:0]), .pwdata, .pready(pready[1]), .prdata(prdata[1]), .btn, .sw, .led);
   clint u_clint (.clk, .rst, .psel(psel[2]), .penable, .pwrite, .paddr(paddr[15:0]), .pwdata, .pready(pready[2]), .prdata(prdata[2]), .msip, .mtip, .mtime);
 endmodule

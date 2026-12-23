@@ -1,9 +1,10 @@
 #!/bin/bash
-# 全部回归：两种发射宽度 × （riscv-tests、随机程序、自写 C 测试、板上程序、CoreMark）
+# 全部回归：RTL 写法检查，然后两种发射宽度 × （riscv-tests、随机程序、自写 C 测试、板上程序、CoreMark）
 #   scripts/regress.sh [随机程序个数，默认 300]
 set -eo pipefail
 cd "$(dirname "$0")/.."
 N=${1:-300}
+python3 scripts/check_rtl.py                 # Verilator 不报、综合会出错的写法
 python3 tools/build_sw.py > /dev/null
 printf 'hello echo\x04' > build/rx_echo.bin; printf 'TQ' > build/rx_sobel.bin
 for w in 3 2; do

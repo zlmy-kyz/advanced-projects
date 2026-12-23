@@ -4,8 +4,9 @@
 //   0x08 DIV     每个 bit 的时钟数 - 1
 //   0x0C IE      [0] 收到数据 [1] 发送 FIFO 空
 //   0x10 LEVEL   [15:0] 发送 FIFO 个数 [31:16] 接收 FIFO 个数
-module uart #(parameter int DIV_RST = 867, parameter int TXA = 6, parameter int RXA = 9) (
+module uart #(parameter int TXA = 6, parameter int RXA = 9) (
   input  logic        clk, rst,
+  input  logic [15:0] div_rst,                         // DIV 的复位值
   input  logic        psel, penable, pwrite,
   input  logic [7:0]  paddr,
   input  logic [31:0] pwdata,
@@ -86,7 +87,7 @@ module uart #(parameter int DIV_RST = 867, parameter int TXA = 6, parameter int 
 
   // ---------- 寄存器 ----------
   always_ff @(posedge clk) begin
-    if (rst) begin div <= 16'(DIV_RST); ie <= '0; end
+    if (rst) begin div <= div_rst; ie <= '0; end
     else if (wr) case (paddr[4:2])
       3'd2: div <= pwdata[15:0];
       3'd3: ie  <= pwdata[1:0];

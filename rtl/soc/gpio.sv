@@ -1,6 +1,7 @@
 // LED、按键、拨码开关和系统信息
-module gpio #(parameter logic [31:0] CLK_HZ = 100_000_000) (
+module gpio (
   input  logic        clk, rst,
+  input  logic [31:0] clk_hz,                          // CPU 频率，软件用它换算时间
   input  logic        psel, penable, pwrite,
   input  logic [7:0]  paddr,
   input  logic [31:0] pwdata,
@@ -20,7 +21,7 @@ module gpio #(parameter logic [31:0] CLK_HZ = 100_000_000) (
   always_comb case (paddr[7:2])
     6'd0:    prdata = {28'd0, led};
     6'd1:    prdata = {26'd0, s1};
-    6'd2:    prdata = CLK_HZ;
+    6'd2:    prdata = clk_hz;
     6'd3:    prdata = 32'h4150_0100 | rv_pkg::W;       // "AP"，版本 1，发射宽度
     default: prdata = '0;
   endcase

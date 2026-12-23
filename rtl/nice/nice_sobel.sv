@@ -66,7 +66,7 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   logic signed [31:0]      dsum;
   logic                    qd1, qd2;
   logic [31:0]             qi1, qi2, cyc;
-  logic signed [3:0][16:0] mp_c;
+  (* use_dsp = "yes" *) logic signed [3:0][16:0] mp_c;     // 用 DSP：LUT 拼的乘法器级数多，操作数又是从核里远远送过来的
   always_comb for (int i = 0; i < 4; i++)
     mp_c[i] = 17'($signed(nice_req_rs1[8*i +: 8]) * $signed({1'b0, nice_req_rs2[8*i +: 8]}));
   always_ff @(posedge clk) begin
@@ -101,18 +101,20 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   assign run_pop = rq_n == 0 && run_done && nice_rsp_ready;
 
   // ---------------- run 的控制 ----------------
-  // 每个输出行：读入新的一行（边读边算，结果放进输出行缓冲），再把结果写回内存
-  typedef enum logic [2:0] { S_IDLE, S_CHECK, S_ROW, S_READ, S_DRAIN, S_WRITE, S_DONE } st_e;
+  // 每个输出行：读入新的一行（边读边算，结果放进输出行缓冲），再把结果写回内存。
+  // 读请求一发完就开始写，不等最后几个字回来；写到第几个字，就等第几个字算好
+  typedef enum logic [2:0] { S_IDLE, S_CHECK, S_ROW, S_READ, S_WAIT, S_WRITE, S_DONE } st_e;
   st_e          st;
   logic [15:0]  row, last;                         // 当前输出行、最后一行 + 1
   logic [15:0]  lrow;                              // 正在读 / 下一个要读的原图行
   logic [1:0]   lb;                                // lrow 放进哪个行缓冲（lrow mod 3 轮换）
-  logic [CA-1:0] wc, ra, rc, wa_q;                 // 每行几个字、发出的读、收到的读、写回
+  logic [CA-1:0] wc, ra, rc, wa_q, od;             // 每行几个字、发出的读、收到的读、写回、算好了几个
   logic [31:0]  rptr, wptr;                        // 内存地址
   logic         border;                            // 第一行和最后一行：输出 0
   logic         calc;                              // 正在读的是第三行，边读边算
   logic [31:0]  nz, cycc;
-  logic [3:0]   drain;
+  logic [2:0]   nz_i;                              // 上一拍写出的字里有几个非 0 像素，晚一拍加进 nz
+  logic         rd_act;                            // 还有读的数据没回来
   logic         bad, bad_q;
   assign busy = st != S_IDLE;
   assign wc   = CA'(w >> 2);
@@ -138,7 +140,7 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   logic [2:0][31:0] lq;
   for (genvar i = 0; i < 3; i++) begin : g_lb
     (* ram_style = "distributed" *) logic [31:0] mem [0:MAXW/4-1];
-    always_ff @(posedge clk) if (nice_mem_rsp_valid && (st == S_READ || st == S_DRAIN) && lb == 2'(i)) mem[rc] <= nice_mem_rsp_rdata;
+    always_ff @(posedge clk) if (nice_mem_rsp_valid && rd_act && lb == 2'(i)) mem[rc] <= nice_mem_rsp_rdata;
     assign lq[i] = mem[rc];
   end
   function automatic logic [1:0] inc3(input logic [1:0] v); inc3 = v == 2'd2 ? 2'd0 : v + 2'd1; endfunction
@@ -153,7 +155,7 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   logic             flush;                         // 一行读完，补一拍把最后一个字推出去
   logic [2:0][31:0] nxt;
   logic             in_v;
-  assign in_v = nice_mem_rsp_valid && calc && (st == S_READ || st == S_DRAIN);
+  assign in_v = nice_mem_rsp_valid && calc && rd_act;
   always_comb begin
     nxt[0] = lq[inc3(lb)];                         // 最老的一行
     nxt[1] = lq[inc3(inc3(lb))];
@@ -167,58 +169,67 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
       for (int r = 0; r < 3; r++) prv[r] <= cur[r][31:24];
     end
   end
-  // ---- 第 1 级：选出 4 个 3x3 窗口，乘系数 ----
+  // ---- 第 0 级：排好每行 6 个像素；第 1 级：4 个 3x3 窗口乘系数 ----
   logic signed [1:0][3:0][8:0][12:0] m1;
-  logic          v1, v2, v3;
-  logic [CA-1:0] c1, c2, c3;
-  logic [3:0]    z1, z2;                           // 左右边界的像素输出 0
-  logic [2:0][5:0][7:0] px;
+  logic          v0, v1, vt, v2, v3, v4;
+  logic [CA-1:0] c0, c1, ct, c2, c3, c4;
+  logic [3:0]    z0, z1, zt, z2;                   // 左右边界的像素输出 0
+  logic [2:0][5:0][7:0] px, px_q;
   always_comb for (int r = 0; r < 3; r++) begin
     px[r][0] = prv[r];
     for (int i = 0; i < 4; i++) px[r][i+1] = cur[r][8*i +: 8];
     px[r][5] = nxt[r][7:0];
   end
   always_ff @(posedge clk) begin
-    v1 <= !rst && cur_v && (in_v || flush);
-    c1 <= cur_c;
-    z1 <= {flush, 2'b00, cur_first};
+    v0 <= !rst && cur_v && (in_v || flush);
+    c0 <= cur_c;
+    z0 <= {flush, 2'b00, cur_first};
+    px_q <= px;
+    v1 <= v0 && !rst; c1 <= c0; z1 <= z0;
     for (int g = 0; g < 2; g++) for (int i = 0; i < 4; i++) for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++)
-      m1[g][i][3*r+c] <= 13'($signed(k[g][3*r+c]) * $signed({1'b0, px[r][i+c]}));
+      m1[g][i][3*r+c] <= 13'($signed(k[g][3*r+c]) * $signed({1'b0, px_q[r][i+c]}));
   end
-  // ---- 第 2 级：累加。每 3 个一组分两层加 ----
-  // keep 不能去掉：没有它，Vivado 会把两层合并成一个 9 输入加法器，再拆成一长串进位链（全设计最长路径）
-  logic signed [1:0][3:0][15:0] s2, s2_c;
-  (* keep = "true" *) logic signed [1:0][3:0][2:0][15:0] s2_t;   // 每行 3 个乘积的和
-  always_comb for (int g = 0; g < 2; g++) for (int i = 0; i < 4; i++) begin
-    for (int r = 0; r < 3; r++)
-      s2_t[g][i][r] = 16'($signed(m1[g][i][3*r])) + 16'($signed(m1[g][i][3*r+1])) + 16'($signed(m1[g][i][3*r+2]));
-    s2_c[g][i] = s2_t[g][i][0] + s2_t[g][i][1] + s2_t[g][i][2];
-  end
-  always_ff @(posedge clk) begin v2 <= v1 && !rst; c2 <= c1; z2 <= z1; s2 <= s2_c; end
-  // ---- 第 3 级：取绝对值相加、饱和、阈值 ----
-  logic [31:0] o3, o3_c;
-  always_comb begin
-    logic [15:0] ax, ay;
-    logic [16:0] mag;
-    o3_c = '0;
-    for (int i = 0; i < 4; i++) begin
-      ax = s2[0][i][15] ? -s2[0][i] : s2[0][i];
-      ay = s2[1][i][15] ? -s2[1][i] : s2[1][i];
-      mag = {1'b0, ax} + {1'b0, ay};
-      if (z2[i])          o3_c[8*i +: 8] = 8'd0;
-      else if (thr != 0)  o3_c[8*i +: 8] = mag >= 17'(thr) ? 8'd255 : 8'd0;
-      else                o3_c[8*i +: 8] = |mag[16:8] ? 8'd255 : mag[7:0];
+  // ---- 第 2 级：累加。先加每行的 3 个乘积（t 级），再把三行加起来 ----
+  logic signed [1:0][3:0][15:0] s2;
+  logic signed [1:0][3:0][2:0][14:0] s2_t;         // 每行 3 个乘积的和
+  always_ff @(posedge clk) begin
+    vt <= v1 && !rst; ct <= c1; zt <= z1;
+    v2 <= vt && !rst; c2 <= ct; z2 <= zt;
+    for (int g = 0; g < 2; g++) for (int i = 0; i < 4; i++) begin
+      for (int r = 0; r < 3; r++)
+        s2_t[g][i][r] <= 15'($signed(m1[g][i][3*r])) + 15'($signed(m1[g][i][3*r+1])) + 15'($signed(m1[g][i][3*r+2]));
+      s2[g][i] <= 16'($signed(s2_t[g][i][0])) + 16'($signed(s2_t[g][i][1])) + 16'($signed(s2_t[g][i][2]));
     end
   end
-  always_ff @(posedge clk) begin v3 <= v2 && !rst; c3 <= c2; o3 <= o3_c; end
+  // ---- 第 3 级：|Gx| + |Gy| ----
+  logic [3:0][16:0] mag, mag_c;
+  logic [3:0]       z3;
+  always_comb for (int i = 0; i < 4; i++) begin
+    logic [15:0] ax, ay;
+    ax = s2[0][i][15] ? -s2[0][i] : s2[0][i];
+    ay = s2[1][i][15] ? -s2[1][i] : s2[1][i];
+    mag_c[i] = {1'b0, ax} + {1'b0, ay};
+  end
+  always_ff @(posedge clk) begin v3 <= v2 && !rst; c3 <= c2; z3 <= z2; mag <= mag_c; end
+  // ---- 第 4 级：阈值、饱和 ----
+  logic [31:0] o4, o4_c;
+  always_comb begin
+    o4_c = '0;
+    for (int i = 0; i < 4; i++) begin
+      if (z3[i])          o4_c[8*i +: 8] = 8'd0;
+      else if (thr != 0)  o4_c[8*i +: 8] = mag[i] >= 17'(thr) ? 8'd255 : 8'd0;
+      else                o4_c[8*i +: 8] = |mag[i][16:8] ? 8'd255 : mag[i][7:0];
+    end
+  end
+  always_ff @(posedge clk) begin v4 <= v3 && !rst; c4 <= c3; o4 <= o4_c; end
   // ---- 输出行缓冲 ----
   (* ram_style = "distributed" *) logic [31:0] obuf [0:MAXW/4-1];
   logic [31:0] ow;
-  always_ff @(posedge clk) if (v3) obuf[c3] <= o3;
+  always_ff @(posedge clk) if (v4) obuf[c4] <= o4;
   assign ow = border ? '0 : obuf[wa_q];
 
   assign nice_mem_rsp_ready = 1'b1;
-  assign nice_mem_req_valid = (st == S_READ && ra != wc) || st == S_WRITE;
+  assign nice_mem_req_valid = st == S_READ || (st == S_WRITE && (border || wa_q != od));
   assign nice_mem_req_read  = st == S_READ;
   assign nice_mem_req_addr  = st == S_READ ? rptr : wptr;
   assign nice_mem_req_wdata = ow;
@@ -227,12 +238,19 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
   assign mgo = nice_mem_req_valid && nice_mem_req_ready;
 
   logic [15:0] need;                               // 这一输出行最后要读到的原图行
-  assign need = row + 16'd1;
+  logic        rlast;                              // 一行的最后一个字回来了
+  assign need  = row + 16'd1;
+  assign rlast = nice_mem_rsp_valid && rd_act && rc == wc - 1'b1;
   always_ff @(posedge clk) begin
-    if (rst) begin st <= S_IDLE; run_done <= 1'b0; cycc <= '0; end
+    if (rst) begin st <= S_IDLE; run_done <= 1'b0; cycc <= '0; nz_i <= '0; rd_act <= 1'b0; end
     else begin
       cycc <= cycc + 32'd1;
+      nz   <= nz + 32'(nz_i);
+      nz_i <= (st == S_WRITE && mgo) ? 3'(|ow[7:0]) + 3'(|ow[15:8]) + 3'(|ow[23:16]) + 3'(|ow[31:24]) : 3'd0;
       if (run_pop) run_done <= 1'b0;
+      if (nice_mem_rsp_valid && rd_act) rc <= rc + 1'b1;
+      if (rlast) begin rd_act <= 1'b0; lrow <= lrow + 16'd1; lb <= inc3(lb); end
+      if (v4) od <= od + 1'b1;
       case (st)
         S_IDLE: if (acc && fn == 3'd3) begin
           st <= S_CHECK; chk <= 3'd4; cycc <= 32'd1; nz <= '0;
@@ -253,32 +271,25 @@ module nice_sobel import rv_pkg::*; #(parameter int MAXW = 320) (
           end
         end
         S_ROW: begin                                // 开始一个输出行
-          ra <= '0; rc <= '0; wa_q <= '0;
+          ra <= '0; rc <= '0; wa_q <= '0; od <= '0;
           border <= row == 0 || row == h - 16'd1;
           calc   <= lrow == need;
           st     <= (row == 0 || row == h - 16'd1) ? S_WRITE : S_READ;
+          rd_act <= !(row == 0 || row == h - 16'd1);
         end
-        S_READ: begin
-          if (mgo) begin ra <= ra + 1'b1; rptr <= rptr + 32'd4; end
-          if (nice_mem_rsp_valid) begin
-            rc <= rc + 1'b1;
-            if (rc == wc - 1'b1) begin
-              lrow <= lrow + 16'd1; lb <= inc3(lb);
-              drain <= 4'd5;
-              st <= calc ? S_DRAIN : S_ROW;
-            end
-          end
+        S_READ: if (mgo) begin
+          ra <= ra + 1'b1; rptr <= rptr + 32'd4;
+          if (ra == wc - 1'b1) st <= calc ? S_WRITE : S_WAIT;
         end
-        S_DRAIN: begin drain <= drain - 4'd1; if (drain == 0) st <= S_WRITE; end    // 等计算流水线排空
+        S_WAIT: if (rlast) st <= S_ROW;             // 只是把前面的行读进来，读完再读下一行
         S_WRITE: if (mgo) begin
           wa_q <= wa_q + 1'b1; wptr <= wptr + 32'd4;
-          nz <= nz + 32'(|ow[7:0]) + 32'(|ow[15:8]) + 32'(|ow[23:16]) + 32'(|ow[31:24]);
           if (wa_q == wc - 1'b1) begin
             row <= row + 16'd1;
             st  <= row + 16'd1 == last ? S_DONE : S_ROW;
           end
         end
-        default: begin run_done <= 1'b1; run_rsp.d <= nz; cyc <= cycc; st <= S_IDLE; end
+        default: begin run_done <= 1'b1; run_rsp.d <= nz + 32'(nz_i); cyc <= cycc; st <= S_IDLE; end
       endcase
     end
   end

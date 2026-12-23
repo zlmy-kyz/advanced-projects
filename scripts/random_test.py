@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """随机程序测试：生成随机汇编，RTL 每提交一条都和参考模型比对，结束后比较整个 RAM。
 覆盖：全部整数 / 乘除 / 位操作指令、密集的数据依赖、同地址的 load/store、分支和循环、函数调用、
-异常（非法指令、ecall、不对齐）、定时器中断、外设读写、CSR、fence.i 自修改代码、NICE 指令。
+异常（各种非法编码、ecall、不对齐）、定时器中断、外设读写、CSR、fence.i 自修改代码、NICE 指令、长指令表占满、刚算出来的结果当访存基址、
+长指令写回时借用写口的同时晚取 load 的数据、改写跳转指令的目标、前递规则的各种组合、字节和半字 load 的结果当访存基址。
    python scripts/random_test.py -n 200 [--w 2|3] [--seed 起始种子]"""
 import argparse, os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,18 @@ class Gen:
         else: s.e(f"li {s.reg()}, {r.choice([0, 1, -1, 0x7fffffff, -0x80000000, r.randrange(-1 << 31, 1 << 31), r.randrange(256)])}")
     def indirect(s):                      # 用算出来的地址访存
         m, a = s.r.choice(LD + ST); s.e(f"andi x28, {s.reg()}, {0x3fc if s.r.random() < .5 else 0x3c}"); s.e("add x28, x28, x2"); s.e(f"{m} {s.reg()}, {s.r.randrange(0, 4) * 4}(x28)")
+    def base(s):                          # 刚算出来的结果（乘法、晚期 ALU、load、移位）马上当访存基址
+        r = s.r; k = r.randrange(5)
+        if k == 4:                        # 字节、半字的 load 结果当基址：地址不在 RAM 里，读出来是 0，但是地址要算对
+            m, a = r.choice(LD[1:]); s.e(f"{m} x28, {s.off(a)}(x2)")
+            if r.random() < .3: s.simple()
+            m, a = r.choice(LD); s.e(f"{m} {s.reg()}, {r.randrange(-8, 8) * 4}(x28)"); return
+        if k == 0: s.e("li x28, 1"); s.e("mul x28, x2, x28")
+        elif k == 1: s.e(f"lw x28, {s.off(4)}(x2)"); s.e("andi x28, x28, 0x7c"); s.e("add x28, x28, x2")
+        elif k == 2: s.e(f"sw x2, 1020(x2)"); s.e("lw x28, 1020(x2)")
+        else: s.e("srli x28, x2, 4"); s.e("slli x28, x28, 4")
+        for _ in range(r.choice([0, 0, 1, 1, 2, 3, 4])): s.simple()
+        m, a = r.choice(LD + ST); s.e(f"{m} {s.reg()}, {r.randrange(-8, 8) * 4}(x28)")
     def branch(s):
         l = s.L(); s.e(f"{s.r.choice('beq bne blt bge bltu bgeu'.split())} {s.src()}, {s.src()}, {l}")
         for _ in range(s.r.randrange(0, 5)): s.simple()
@@ -72,8 +85,19 @@ class Gen:
         s.o += ["    .align 2", t + ":"] + [f"    .word {x}" for x in ls]
         for x in ls: s.o.append(x + ":"); s.simple(); s.e(f"j {end}")
         s.o.append(end + ":")
+    def illegal(s):                       # 各种没有的编码，寄存器号都是有用的：译码把它们随便归了类（除法、跳转、load……），必须报异常而且什么都不改
+        r = s.r; d, a, b = (r.choice(FREE[1:]) for _ in range(3)); k = r.randrange(8)
+        w = lambda op, f3, f7=None: (r.randrange(128) if f7 is None else f7) << 25 | b << 20 | a << 15 | f3 << 12 | d << 7 | op
+        ok = {0: range(8), 1: range(8), 0x20: (0, 4, 5, 6, 7), 0x10: (2, 4, 6), 5: (4, 5, 6, 7), 0x14: (1,), 0x34: (1,), 0x24: (1, 5), 0x30: (1, 5), 4: (4,)}
+        if k < 3: f = r.choice([3, 9, 0x11, 0x21, 0x41, 7, 0x25, 2, 0x40, r.randrange(128)]); f3 = r.randrange(8); return w(0x33, f3, f) if f3 not in ok.get(f, ()) else w(0x33, 1, 0x20)
+        if k == 3: return w(0x13, r.choice([1, 5]), r.choice([1, 3, 0x41, 0x08, 0x7f]))
+        if k == 4: return r.choice([w(0x03, r.choice([3, 6, 7])), w(0x23, r.choice([3, 4, 5, 6, 7]))])
+        if k == 5: return r.choice([w(0x63, r.choice([2, 3])), w(0x67, r.choice([1, 2, 5, 7]))])
+        if k == 6: return w(r.choice([0x07, 0x27, 0x2f, 0x43, 0x53, 0x57, 0x3b, 0x1b, 0x7b, 0x5b]), r.randrange(8))
+        return w(r.choice([0x33, 0x63, 0x6f, 0x03, 0x0b, 0x13]), r.randrange(8)) & ~3 | r.randrange(3)
     def trap(s):
-        k = s.r.randrange(5)
+        k = s.r.randrange(9)
+        if k > 4: s.e("nop") if s.r.random() < .3 else None; s.e(".word 0x%08x" % s.illegal()); return s.simple()
         if k == 0: s.e(".word 0x%08x" % s.r.choice([0xffffffff, 0, 0x02007033 | 0x4 << 25, 0x0000705b, 0x7c1010f3, 0xf1111073]))
         elif k == 1: s.e(s.r.choice(["ecall", "ebreak"]))
         elif k == 2: s.e(f"lw {s.reg()}, {s.r.choice([1, 2, 3])}(x2)")
@@ -96,6 +120,54 @@ class Gen:
         else: r = s.reg(); s.e(f"lw {r}, 12(x3)"); s.e(f"lw {r}, 0(x2)")
     def smc(s):                           # 自修改代码
         l = s.L(); rd = s.r.choice(s.hot); s.e(f"li x28, {0x13 | rd << 7 | rd << 15 | s.r.randrange(2048) << 20}"); s.e(f"la x30, {l}"); s.e("sw x28, 0(x30)"); s.e("fence.i"); s.o.append(l + ":"); s.e("nop")
+    def pair(s):                          # 前递规则：每种产生结果的指令 × 每种用法 × 隔几条。提频时限制了一些组合不能直接拿，逐个组合都要走到
+        r = s.r; d = r.choice(FREE[1:]); oth = [x for x in FREE[1:] if x != d]; o = lambda: f"x{r.choice(oth)}"
+        keep = r.random() < .5            # d 里要是一个能用的地址（当基址、跳转目标），所以产生它的指令只能是"值不变"的那几种
+        if keep:
+            l = s.L(); jump = r.random() < .3
+            s.e(f"la x28, {l}" if jump else f"addi x28, x2, {r.randrange(-16, 16) * 4}"); s.e("li x30, 1")
+            for _ in range(r.randrange(0, 4)): s.e(f"{r.choice(RI)} {o()}, {o()}, {r.randrange(-64, 64)}")
+            a = s.off(4)
+            P = [["add {d}, x28, x0"], ["or {d}, x0, x28"], ["and {d}, x28, x28"], ["andn {d}, x28, x0"], ["slli {d}, x28, 0"], ["sh2add {d}, x0, x28"], ["maxu {d}, x28, x0"], ["mul {d}, x28, x30"], ["rori {d}, x28, 0"],
+                 ["bclri x28, x28, 0", "add {d}, x28, x0"], [f"sw x28, {a}(x2)", f"lw {{d}}, {a}(x2)"], [f"lw x30, {a}(x2)", "and x30, x30, x0", "add {d}, x28, x30"], ["divu {d}, x28, x30"], ["csrw mscratch, x28", "csrr {d}, mscratch"]]
+        else:
+            P = [[f"{r.choice(RR)} {{d}}, {o()}, {o()}"], [f"{r.choice(RI)} {{d}}, {o()}, {r.randrange(-2048, 2048)}"], [f"{r.choice(SH)} {{d}}, {o()}, {r.randrange(32)}"], [f"{r.choice(R1)} {{d}}, {o()}"], [f"lui {{d}}, {r.randrange(1 << 20)}"],
+                 [f"{r.choice(DV)} {{d}}, {o()}, {o()}"], ["lw {d}, 4(x3)"], [f".insn r 0x0b, 7, 4, {{d}}, {o()}, {o()}"]] + [[f"{m} {{d}}, {s.off(k)}(x2)"] for m, k in LD] + [[f"lw x30, {s.off(4)}(x2)", f"{r.choice(RR)} {{d}}, x30, {o()}"]]
+        for _ in range(r.randrange(0, 3)): s.e("addi x0, x0, 0")                 # 换一个发射口
+        for x in r.choice(P): s.e(x.format(d=f"x{d}"))
+        for _ in range(r.choice([0, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6])):              # 中间隔几条不相干的
+            k = r.random()
+            if k < .6: s.e(f"{r.choice(RI + SH[:3])} {o()}, {o()}, {r.randrange(32)}")
+            elif k < .8: m, a = r.choice(LD); s.e(f"{m} {o()}, {s.off(a)}(x2)")
+            elif k < .9: s.e(f"{r.choice(RR)} {o()}, {o()}, {o()}")
+            else: m, a = r.choice(ST); s.e(f"{m} {o()}, {s.off(a)}(x2)")
+        d = f"x{d}"
+        if keep and jump:
+            s.e(f"jalr {r.choice(['x0', o()])}, 0({d})")
+            for _ in range(r.randrange(0, 3)): s.simple()
+            s.o.append(l + ":")
+        elif keep: m, a = r.choice(LD + ST); s.e(f"{m} {o()}, {r.randrange(-8, 8) * 4}({d})")
+        else:
+            k = r.randrange(11)
+            if k == 0: s.e(f"{r.choice(RR)} {o()}, {d}, {o()}")
+            elif k == 1: s.e(f"{r.choice(RR)} {o()}, {o()}, {d}")
+            elif k == 2: s.e(f"{r.choice(['sll', 'srl', 'sra', 'rol', 'ror', 'bset', 'bext'])} {o()}, {o()}, {d}")
+            elif k == 3: s.e(f"{r.choice(['mul', 'mulh', 'mulhu', 'mulhsu'])} {o()}, " + r.choice([f"{d}, {o()}", f"{o()}, {d}", f"{d}, {d}"]))
+            elif k == 4: x = s.L(); s.e(f"{r.choice('beq bne blt bge bltu bgeu'.split())} " + r.choice([f"{d}, {o()}", f"{o()}, {d}"]) + f", {x}"); s.simple(); s.simple(); s.o.append(x + ":")
+            elif k == 5: m, a = r.choice(ST); s.e(f"{m} {d}, {s.off(a)}(x2)")
+            elif k == 6: s.e(f"{r.choice(RI + SH)} {o()}, {d}, {r.randrange(32)}")
+            elif k == 7: s.e(f"{r.choice(R1)} {o()}, {d}")
+            elif k == 8: s.e(f"{r.choice(DV)} {o()}, " + r.choice([f"{d}, {o()}", f"{o()}, {d}"]))
+            elif k == 9: s.e(f"csrw mscratch, {d}"); s.e(f"csrr {o()}, mscratch")
+            else: m, a = r.choice([("lb", 1), ("lbu", 1), ("sb", 1)] + LD[1:3]); s.e(f"andi x28, {d}, 0x7f"); s.e(f"{m} {o()}, {r.randrange(0, 4) * 4}({r.choice(['x28', 'x28', d if m[0] == 'l' else 'x28'])})")
+    def retarget(s):                      # 把一条跳转改成跳到别处再执行：下一地址预测器里还是旧目标，必须核对出来
+        r = s.r; p = s.L(); end = s.L(); s.e(f"la x30, {p}")
+        for t in r.sample([1, 2, 3, 4], 2):
+            l = s.L(); s.e(f"li x28, {(4 * t & 0x7fe) << 20 | 0x6f if r.random() < .6 else (4 * t & 0x1e) << 7 | 0x63}")         # jal x0 / beq x0, x0，跳过 t - 1 条
+            s.e("sw x28, 0(x30)"); s.e("fence.i"); s.e(f"li x29, {r.randrange(1, 5)}"); s.o.append(l + ":"); s.e(f"jal x1, {p}"); s.e("addi x29, x29, -1"); s.e(f"bnez x29, {l}")
+        s.e(f"j {end}"); s.o.append(p + ":"); s.e("nop")
+        for _ in range(4): s.e(f"addi {s.reg()}, {s.reg()}, {r.randrange(1, 100)}")
+        s.e("ret"); s.o.append(end + ":")
     def nice(s):
         r = s.r; k = r.random()
         I = lambda f7, f3, rd, a, b: s.e(f".insn r 0x0b, {f3}, {f7}, {rd}, {a}, {b}")
@@ -109,9 +181,32 @@ class Gen:
             if r.random() < .5: s.e(f"sw {s.reg()}, {s.off(4)}(x2)")
             f = r.randrange(0, h + 1); s.e(f"li x28, {f}"); s.e(f"li x30, {r.randrange(0, h - f + 2)}"); I(3, 7, s.reg(), "x28", "x30")
             for _ in range(r.randrange(0, 6)): (s.simple() if r.random() < .7 else I(4, 7, s.reg(), s.src(), s.src()))
+    def full(s):                          # 慢的除法占住长指令表第 0 项，再把表塞满（4 项），然后马上乱序读、改写它们的结果
+        r = s.r; ds = r.sample(FREE[1:], 4)
+        for i, d in enumerate(ds):
+            if i == 0 or r.random() < .2: s.e(f"{r.choice(DV)} x{d}, {s.src()}, {s.src()}")
+            else: s.e(f".insn r 0x0b, 7, 4, x{d}, {s.src()}, {s.src()}")
+        if r.random() < .5: r.shuffle(ds)
+        for d in ds:
+            k = r.random()
+            if k < .35: s.e(f"{r.choice(RR)} {s.reg()}, x{d}, {s.src()}")
+            elif k < .5: s.e(f"addi x{d}, x0, {r.randrange(100)}")
+            elif k < .8: s.e(f"sw x{d}, {s.off(4)}(x2)")                 # store 和分支不写寄存器，等结果的时候不会碰巧被别的条件挡住
+            else: l = s.L(); s.e(f"beq x{d}, {s.src()}, {l}"); s.simple(); s.o.append(l + ":")
+    def borrow(s):                        # 长指令的结果陆续写回（借用最后一个写口），同时一串连着的 load，结果马上当第二个操作数、移位量或 store 的数据
+        r = s.r; rs = r.sample(FREE[1:], 9); ds, ls = rs[:4], rs[4:]
+        for n in range(r.randrange(5, 13)):
+            if n == 0 or r.random() < .4: s.e(f".insn r 0x0b, 7, 4, x{r.choice(ds)}, {s.src()}, {s.src()}" if r.random() < .7 else f"{r.choice(DV)} x{r.choice(ds)}, {s.src()}, {s.src()}")
+            a = r.choice(ls)
+            for d in [a] + [r.choice([x for x in ls if x != a]) for _ in range(r.choice([0, 1, 1, 2]))]: m, k = r.choice(LD); s.e(f"{m} x{d}, {s.off(k)}(x2)")
+            if r.random() < .3: s.e(f"{r.choice(RI)} {s.reg()}, {s.src()}, {r.randrange(-64, 64)}")
+            k = r.random()
+            if k < .4: m, q = r.choice(ST); s.e(f"{m} x{a}, {s.off(q)}(x2)")
+            elif k < .9: s.e(f"{r.choice(RR)} {s.reg()}, {s.src()}, x{a}")
+            else: s.branch()
     def program(s, blocks):
-        kinds = [s.simple, s.indirect, s.branch, s.loop, s.call, s.table, s.trap, s.csr, s.mmio, s.smc, s.nice, s.jump, s.storm]
-        wt = [40, 6, 14, 6, 4, 2, 2, 3, 3, 1, 4, 3, 5]
+        kinds = [s.simple, s.indirect, s.branch, s.loop, s.call, s.table, s.trap, s.csr, s.mmio, s.smc, s.nice, s.jump, s.storm, s.full, s.base, s.borrow, s.retarget, s.pair]
+        wt = [40, 6, 14, 6, 4, 2, 4, 3, 3, 1, 4, 3, 5, 3, 7, 4, 2, 16]
         for _ in range(blocks): s.r.choices(kinds, wt)[0]()
         body = s.o; s.o = []; r = s.r
         for f in range(4):
