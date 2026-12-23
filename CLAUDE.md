@@ -97,6 +97,7 @@ python tools/rvtool.py -p COMx all
 - 信号要先声明再使用。Verilator 不检查这个，Vivado 有时报错，有时只给警告然后做错。`python scripts/check_rtl.py`（回归会先跑它）和 `python scripts/yosys_check.py`（`pip install yowasp-yosys`）可以提前发现。
 - **`2'(int 表达式)` 是有符号的，不要直接当下标**，先赋给无符号的变量。真的出过事：`pq[2'(i + 2)]` 让综合把取指缓冲删了一半，仿真却全过（`docs/verification.md`）。
 - `keep` 只加在不重复的信号上。加在同一个信号的几个别名上，综合会插一串缓冲。两处要用同一个函数、又各自要紧接一个 F7 时，得让它们用不同的输入副本，不然会被合并。
+- 下次要重新布局布线时，顺手把 `core.sv` 的 `tmx` 改成比较全部 5 位寄存器编号。现在只比低 3 位，协处理器工作时 CPU 常常跟着等（`docs/spec.md` 的"已知限制"）。仿真里试过，两边同时干活从 7153 拍降到 5020 拍；这几条路径现在最少还剩 0.109 ns 余量。用户 2026-12-23 决定先不修，只在文档里写明。
 - 下载程序改了以后：`python tools/build_sw.py bootloader --install`，再 `python tools/mk_boot_mem.py`，然后重新综合。
 
 ## 之后的计划（现在不做）

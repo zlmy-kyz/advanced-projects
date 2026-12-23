@@ -23,7 +23,7 @@
 | 2 | 自研 UART、APB 总线、FIFO、中断 | 完成 | `rtl/soc/` |
 | 2 | FPGA 综合、下板、回显、跑程序 | 三发 160 MHz 完成 | `fpga/`、`tools/rvtool.py` |
 | 3 | 工具链、riscv-tests、自写 C 测试、逐字节比对 | 完成 | `scripts/`、`tests/`、`sw/ctest/` |
-| 4 | NICE 四通道、itag 跟踪、Sobel | 完成 | `rtl/nice/` |
+| 4 | NICE 四通道、itag 跟踪、Sobel | 完成。有一个限制：协处理器工作时，CPU 常常跟着等，不能同时干活（见 [docs/spec.md](docs/spec.md) 的"已知限制"） | `rtl/nice/` |
 | 5 | 软硬件对比：加速比、周期数 | 完成，板上实测和仿真一致 | `sw/sobel/` |
 | 5 | Fmax、LUT/FF/DSP/BRAM | 完成（双发没上过板） | `fpga/flow.tcl` 自动统计 |
 | 6 | 后端（选做） | 没开始，FPGA 版通过以后单独定 sky130 版 | |
