@@ -7,23 +7,23 @@
   "sobel": true,
   "coremark": true
  },
- "clock": "100000000",
+ "clock": "160000000",
  "width": "3",
  "sobel": {
   "w": 320,
   "h": 240,
   "thr": 150,
-  "sw": 926379,
-  "hw": 40332,
-  "speedup": 22.968833680452246,
+  "sw": 1078844,
+  "hw": 38673,
+  "speedup": 27.896568665477208,
   "ok": true
  },
  "coremark": {
   "CoreMark Size": "666",
-  "Total ticks": "1465086613",
-  "Total time (secs)": "14",
-  "Iterations/Sec": "785",
-  "Iterations": "11000",
+  "Total ticks": "2708565460",
+  "Total time (secs)": "16",
+  "Iterations/Sec": "1250",
+  "Iterations": "20000",
   "Compiler version": "GCC 13.2.0",
   "Compiler flags": "-march=rv32im_zicsr_zifencei_zba_zbb_zbs -O3 -funroll-all-loops -finline-limit=1000 -mtune=sifive-7-series -fno-tree-vrp -fgcse-sm -fgcse-las -fipa-pta --param=max-inline-insns-auto=200 --param=max-average-unrolled-insns=200 -fno-crossjumping -fno-tree-sink",
   "Memory location": "STATIC",
@@ -31,12 +31,12 @@
   "[0]crclist": "0xe714",
   "[0]crcmatrix": "0x1fd7",
   "[0]crcstate": "0x8e3a",
-  "[0]crcfinal": "0x33ff",
-  "Cycles (hi,lo)": "0, 1465086613",
-  "Clock (Hz)": "100000000",
-  "CoreMark/MHz": "7.508",
-  "CoreMark": "750.8",
-  "IPC": "1.854",
-  "Per iteration": "133189 cycles, 51699 branches, 1643 mispredicts, 7810 stall cycles, 5679 fetch-starved cycles"
+  "[0]crcfinal": "0x382f",
+  "Cycles (hi,lo)": "0, 2708565460",
+  "Clock (Hz)": "160000000",
+  "CoreMark/MHz": "7.383",
+  "CoreMark": "1181.4",
+  "IPC": "1.823",
+  "Per iteration": "135428 cycles, 51699 branches, 1645 mispredicts, 7128 stall cycles, 7863 fetch-starved cycles"
  }
 }

@@ -4,7 +4,7 @@
 
 | 项 | 决定 |
 |---|---|
-| 目标 | CoreMark/MHz 优先；频率在不掉 IPC 的前提下尽量高 |
+| 目标 | CoreMark/MHz 优先；频率 160 MHz（三发） |
 | CPU | 顺序三发射，发射宽度是参数 `ISSUE_W`（2 或 3） |
 | 指令集 | RV32IM + Zicsr + Zifencei + Zba + Zbb + Zbs，M 模式 |
 | 内存 | 片上 RAM 256KB，取指 128 位、数据 32 位 |
@@ -58,7 +58,7 @@
 
 ### 卷积协处理器的指令
 
-custom-0（`0x0B`），funct3 = {要写 rd, 用 rs1, 用 rs2}。C 封装在 `sw/common/nice.h`。
+custom-0（`0x0B`），funct3 = {要写 rd, 用 rs1, 用 rs2}。没声明要用的 rs1 / rs2，协处理器那边看到的值不确定，编码时寄存器号填 x0。C 封装在 `sw/common/nice.h`。
 
 | funct7 | 名字 | 作用 |
 |---|---|---|

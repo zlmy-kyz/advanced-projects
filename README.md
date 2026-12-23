@@ -4,14 +4,16 @@
 
 | | 三发（默认） | 双发 | 来源 |
 |---|---:|---:|---|
-| CoreMark/MHz | **7.48** | 6.60 | RTL 仿真，100 次迭代 |
-| Sobel 320×240，协处理器比软件快 | 26.7 倍 | 29.1 倍 | RTL 仿真 |
+| 频率 | **160 MHz**（WNS +0.012，WHS +0.032 ns） | 没重跑（旧版 105.3 MHz） | Vivado 2019.2 布线后 |
+| **板上 CoreMark 总分** | **1181.4**（7.383 CoreMark/MHz，跑 16 秒） | 没测 | PYNQ-Z2 实测，GCC 13.2.0 |
+| CoreMark/MHz | 7.36 | 6.52 | RTL 仿真，100 次迭代 |
+| Sobel 320×240，协处理器比软件快 | 31.8 倍 | 36.0 倍 | RTL 仿真 |
 | riscv-tests | 93 / 93 | 93 / 93 | RTL 仿真，跳过 3 项（见 docs/verification.md） |
-| **板上 CoreMark 总分** | **750.8**（7.508 CoreMark/MHz，跑 14 秒） | 没测 | PYNQ-Z2 实测，GCC 13.2.0 |
-| 频率 | 100 MHz（WNS 0.000，WHS +0.029 ns） | 105.3 MHz（WNS +0.049，WHS +0.031 ns） | Vivado 2019.2 布线后 |
-| 面积（LUT / FF / BRAM / DSP） | 25,026 / 8,611 / 72 / 8 | 19,748 / 7,297 / 72 / 8 | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
+| 面积（LUT / FF / BRAM / DSP） | 20,300 / 10,125 / 72 / 12 | 没重跑（旧版 19,748 / 7,297 / 72 / 8） | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
 
-板上六项测试（hello、echo、irq、ctest、sobel、coremark）连跑三遍全部通过，报告在 [results/board_report.md](results/board_report.md)。报告里的 Sobel 加速比是 23.0 倍，因为用的是另一张图：协处理器同样是 40,332 拍，软件在那张图上更快；板上跑和仿真相同的那张图也是 26.7 倍。
+板上六项测试（hello、echo、irq、ctest、sobel、coremark）跑了六遍，每遍全过，其中两遍是断电重开以后；自写 C 测试另外连跑 233 次，输出每次都对。报告在 [results/board_report.md](results/board_report.md)。报告里的 Sobel 加速比是 27.9 倍，因为用的是另一张图，软件在那张图上更快；板上跑和仿真相同的那张图也是 31.8 倍。
+
+上一版是 100 MHz、750.8 分。频率提高 60%，板上 CoreMark/MHz 从 7.508 降到 7.383（−1.7%），总分高了 57%。用字节的程序降得多一些（软件 Sobel 的周期数多 14.5%）。改了什么、为什么，见 [docs/architecture.md](docs/architecture.md)。
 
 ## 六个任务
 
@@ -19,7 +21,7 @@
 |---|---|---|---|
 | 1 | 自研流水线、RV32I 补齐、性能计数器 | 完成，另加 M、Zba/Zbb/Zbs | `rtl/core/` |
 | 2 | 自研 UART、APB 总线、FIFO、中断 | 完成 | `rtl/soc/` |
-| 2 | FPGA 综合、下板、回显、跑程序 | 三发 100 MHz 完成 | `fpga/`、`tools/rvtool.py` |
+| 2 | FPGA 综合、下板、回显、跑程序 | 三发 160 MHz 完成 | `fpga/`、`tools/rvtool.py` |
 | 3 | 工具链、riscv-tests、自写 C 测试、逐字节比对 | 完成 | `scripts/`、`tests/`、`sw/ctest/` |
 | 4 | NICE 四通道、itag 跟踪、Sobel | 完成 | `rtl/nice/` |
 | 5 | 软硬件对比：加速比、周期数 | 完成，板上实测和仿真一致 | `sw/sobel/` |
@@ -32,10 +34,10 @@
 2. USB 转 TTL 模块（**3.3V**）接 40 针树莓派接口：模块 RXD ← 37 脚，模块 TXD → 35 脚，GND ↔ 39 脚。不要接模块的 VCC，离 2、4 脚（5V）远一点。
 3. 综合和下载（在仓库根目录，Vivado 要在 PATH 里）：
    ```bat
-   fpga\build.bat 3 80
-   vivado -mode batch -source fpga/program.tcl -tclargs build/vivado/w3_div80/top.bit
+   fpga\build.bat
+   vivado -mode batch -source fpga/program.tcl -tclargs build/vivado/w3_div50/top.bit
    ```
-   两个参数是发射宽度和 `div8`，CPU 频率 = 8000 / div8 MHz。LED 跑马灯 = 下载程序在等电脑。
+   不带参数就是三发 160 MHz，约 50 分钟，16 GB 内存的电脑能跑（布线时 Vivado 要 5 GB 以上，别同时开别的大程序）。想快点可以跑低频版：`fpga\build.bat 3 80 impl`，三个参数是发射宽度、`div8`（CPU 频率 = 8000 / div8 MHz）和流程（`close` 用时钟偏差收敛，`impl` 普通布局布线，十几分钟）。LED 跑马灯 = 下载程序在等电脑。
 4. 跑全部板上测试，结果写进 `results/board_report.md`：
    ```bat
    pip install pyserial pillow
@@ -50,7 +52,7 @@
 
 ```bash
 scripts/regress.sh        # 全部回归，两种发射宽度，约 5 分钟
-python3 scripts/mutate.py # 故意塞错，检查测试抓不抓得到
+python3 scripts/mutate.py # 往 RTL 里故意塞错，检查测试抓不抓得到，约 15 分钟
 sim/build_board.sh        # 整板仿真，带虚拟串口，rvtool.py 可以直接连
 ```
 
