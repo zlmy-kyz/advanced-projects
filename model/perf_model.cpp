@@ -1,5 +1,5 @@
 // 架构选型用的性能模型：参考模型产生指令流，按不同的流水线结构算周期数。
-// 用法：perf_model <coremark.elf> <迭代次数>
+// 用法：perf_model <coremark.elf> <迭代次数> [all]      加 all 连早期的粗估一起打印
 #include "iss.h"
 #include <algorithm>
 #include <array>
@@ -128,6 +128,7 @@ int main(int ac, char** av) {
     tr.push_back(o); }
   uint64_t mix[9]{}; for (auto& o : tr) mix[o.k]++;
   printf("指令 %zu（每次迭代 %.0f） alu %.1f%% load %.1f%% store %.1f%% mul %.1f%% br %.1f%% jal %.1f%% jalr %.1f%%\n", tr.size(), double(tr.size()) / it, 100.0 * mix[0] / tr.size(), 100.0 * mix[1] / tr.size(), 100.0 * mix[2] / tr.size(), 100.0 * mix[3] / tr.size(), 100.0 * mix[5] / tr.size(), 100.0 * mix[6] / tr.size(), 100.0 * mix[7] / tr.size());
+  // 早期的粗估：简化前端、对齐取指、提频以前的流水线，和下面 rs 那张表不能直接比
   // name            w late fw align tkb pen mem mul nbr bp lg hl  ooo rob alu stlate
   Cfg cs[] = {
     {"单发5级,双模预测",      1,0, 2,1,0,2, 1,2,1, 0,10,0,  0,0,1,0},
@@ -161,11 +162,21 @@ int main(int ac, char** av) {
     {"双发 跳转多1拍",        2,1, 4,1,1,3, 1,3,1, 3,12,0,  0,0,2,1},
   };
   printf("%-28s %9s %6s %13s %9s\n", "结构", "周期/迭代", "IPC", "CoreMark/MHz", "误预测率");
-  Cfg R{"", 3,1, 4,0,0,3, 1,3,1, 3,12,0, 0,0,3,1}, R2 = R; R2.w = 2; Cfg R4 = R; R4.mem = 2; Cfg Rb = R; Rb.nbr = 2; Cfg Rm = R; Rm.mul_lat = 2; Cfg Rw = R; Rw.w = 4; Cfg Ra = R4; Ra.nbr = 2; Cfg Rp = R; Rp.pen = 4; Cfg Rs = R; Rs.mem = 3; Cfg Rt = Rs; Rt.nbr = 2; Cfg Ru = Rt; Ru.w = 4; Cfg Rv = Rs; Rv.w = 2; Fe F0{256, {8, 24, 60}, 10, 9, 4, 16};
-  struct { const char* n; Cfg c; Fe f; } rs[] = {{"基准（现在的 RTL）", R, F0}, {"  每组 2 个分支", Rb, F0}, {"  乘法 2 拍", Rm, F0}, {"  2 访存", R4, F0}, {"  2 访存 + 2 分支", Ra, F0}, {"  四发", Rw, F0}, {"  同基址成对访存", Rs, F0}, {"  同基址成对 + 2 分支", Rt, F0}, {"  同基址成对 + 2 分支，四发", Ru, F0}, {"  同基址成对，双发", Rv, F0}, {"  惩罚 +1", Rp, F0},
-    {"RTL方案 4表512 L5/12/27/60", R, {256, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  3表512 L6/18/48", R, {256, {6, 18, 48}, 9, 9, 4, 16}}, {"  3表1024 L8/24/60", R, {256, {8, 24, 60}, 10, 9, 4, 16}},
-    {"  4表256", R, {256, {5, 12, 27, 60}, 8, 9, 4, 16}}, {"  4表1024", R, {256, {5, 12, 27, 60}, 10, 9, 4, 16}}, {"  4表512 L8/16/32/60", R, {256, {8, 16, 32, 60}, 9, 9, 4, 16}}, {"  4表512 L4/10/20/40", R, {256, {4, 10, 20, 40}, 9, 9, 4, 16}},
-    {"  NLP 64", R, {64, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  NLP 1024", R, {1024, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  双发", R2, {256, {5, 12, 27, 60}, 9, 9, 4, 16}}, {"  2访存口", R4, {256, {5, 12, 27, 60}, 9, 9, 4, 16}} };
-  for (auto& r : rs) { uint64_t b, m, y = run(tr, r.c, &b, &m, &r.f); printf("%-34s %9.0f %6.3f %13.3f %8.2f%%\n", r.n, 2.0 * y / it, double(tr.size()) / 2 / y, it * 5e5 / y, 100.0 * m / b); }
+  // 正式的对比：每一行都用和 RTL 一样的前端（一次取 4 条不用对齐、NLP 128 项、3 张 TAGE 表），流水线也是现在的。
+  // 顺序核：猜错损失 5 拍（E1 发现）或 7 拍（E3 发现），也就是 pen = 4。
+  // 乱序核按理想情况算：调度窗口和 ROB 一样大，访存的先后全猜对；重命名、分发、调度多 3 级，猜错损失 8 拍，也就是 pen = 5
+  Fe F0{128, {8, 24, 60}, 10, 9, 4, 16};
+  Cfg R{"", 3,1, 4,0,0,4, 1,3,1, 3,12,0, 0,0,3,1}; auto with = [&](auto f) { Cfg c = R; f(c); return c; };
+  auto ooo = [&](int w, int rob, int alus) { return with([&](Cfg& c) { c.w = w; c.late = c.st_late = false; c.pen = 5; c.ooo = true; c.rob = rob; c.alus = alus; }); };
+  auto tage = [&](std::vector<int> l, int lg) { Fe f = F0; f.L = l; f.lg = lg; return f; }; auto nlp = [&](int n) { Fe f = F0; f.nlp = n; return f; };
+  struct { const char* n; Cfg c; Fe f; } rs[] = {
+    {"单发，没有晚期 ALU", with([](Cfg& c) { c.w = 1; c.late = c.st_late = false; }), F0}, {"双发，没有晚期 ALU", with([](Cfg& c) { c.w = 2; c.late = false; }), F0},
+    {"双发 + 晚期 ALU", with([](Cfg& c) { c.w = 2; }), F0}, {"三发 + 晚期 ALU（现在的 RTL）", R, F0}, {"四发 + 晚期 ALU", with([](Cfg& c) { c.w = 4; }), F0},
+    {"乱序双发，ROB 32", ooo(2, 32, 2), F0}, {"乱序三发，ROB 64", ooo(3, 64, 3), F0}, {"乱序三发，ROB 96", ooo(3, 96, 3), F0},
+    {"三发：2 个访存口", with([](Cfg& c) { c.mem = 2; }), F0}, {"  同基址才能成对访存", with([](Cfg& c) { c.mem = 3; }), F0}, {"  每组 2 个分支", with([](Cfg& c) { c.nbr = 2; }), F0},
+    {"  2 个访存口 + 2 个分支", with([](Cfg& c) { c.mem = c.nbr = 2; }), F0}, {"  乘法 2 拍", with([](Cfg& c) { c.mul_lat = 2; }), F0}, {"  猜错多损失 1 拍", with([](Cfg& c) { c.pen = 5; }), F0},
+    {"  TAGE 3 表 512，L6/18/48", R, tage({6, 18, 48}, 9)}, {"  TAGE 4 表 256，L5/12/27/60", R, tage({5, 12, 27, 60}, 8)}, {"  TAGE 4 表 512，L5/12/27/60", R, tage({5, 12, 27, 60}, 9)}, {"  TAGE 4 表 1024，L5/12/27/60", R, tage({5, 12, 27, 60}, 10)},
+    {"  NLP 64 项", R, nlp(64)}, {"  NLP 256 项", R, nlp(256)}, {"  NLP 1024 项", R, nlp(1024)} };
+  for (auto& r : rs) { uint64_t b, m, y = run(tr, r.c, &b, &m, &r.f); printf("%-40s %9.0f %6.3f %13.3f %8.2f%%\n", r.n, 2.0 * y / it, double(tr.size()) / 2 / y, it * 5e5 / y, 100.0 * m / b); }
   if (ac > 3) for (auto& c : cs) { uint64_t b, m, y = run(tr, c, &b, &m); printf("%-28s %9.0f %6.3f %13.3f %8.2f%%\n", c.name, 2.0 * y / it, double(tr.size()) / 2 / y, it * 5e5 / y, 100.0 * m / b); }
 }
