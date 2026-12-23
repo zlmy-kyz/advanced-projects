@@ -11,9 +11,22 @@
 | riscv-tests | 93 / 93 | 93 / 93 | RTL 仿真，跳过 3 项（见 docs/verification.md） |
 | 面积（LUT / FF / BRAM / DSP） | 20,300 / 10,125 / 72 / 12 | 没重跑（旧版 19,748 / 7,297 / 72 / 8） | Vivado 2019.2 布线后，包括 SoC 和协处理器 |
 
-板上六项测试（hello、echo、irq、ctest、sobel、coremark）跑了六遍，每遍全过，其中两遍是断电重开以后；自写 C 测试另外连跑 233 次，输出每次都对。报告在 [results/board_report.md](results/board_report.md)。报告里的 Sobel 加速比是 27.9 倍，因为用的是另一张图，软件在那张图上更快；板上跑和仿真相同的那张图也是 31.8 倍。
+板上六项测试（hello、echo、irq、ctest、sobel、coremark）跑了六遍，每遍全过，其中两遍是断电重开以后；自写 C 测试另外连跑 233 次，输出每次都对。报告在 [results/board_report.md](results/board_report.md)。
 
 上一版是 100 MHz、750.8 分。频率提高 60%，板上 CoreMark/MHz 从 7.508 降到 7.383（−1.7%），总分高了 57%。用字节的程序降得多一些（软件 Sobel 的周期数多 14.5%）。改了什么、为什么，见 [docs/architecture.md](docs/architecture.md)。
+
+## Sobel 边缘检测：软件和协处理器对比
+
+![左：原图；中：软件算的；右：协处理器算的](results/sobel_board.png)
+
+左边是原图（320×240），中间是软件算的，右边是协处理器算的。板上实测，阈值 150，两边的结果逐像素一样。
+
+| | 周期 | 用时（160 MHz） |
+|---|---:|---:|
+| 软件 | 1,078,844 | 6.74 ms |
+| 协处理器 | 38,673 | 0.242 ms |
+
+协处理器快 27.9 倍。最上面表里的 31.8 倍用的是仿真里的另一张图，软件在那张图上更慢；板上跑那张图也是 31.8 倍。
 
 ## 六个任务
 
