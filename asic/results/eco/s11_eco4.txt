@@ -1,0 +1,8 @@
+lift _074995_/A0
+lift _077761_/A1
+lift u.u_nice.g_k[0].g_p[2].pp[21]_reg/D
+lift _141255_/A
+lift load_slew43997/A
+size wire25873 BUFX16
+size rebuffer46495 BUFX6
+size fanout37911 BUFX6

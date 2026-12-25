@@ -1,0 +1,25 @@
+netlist model built in 83 s
+hello (seed 11): exit 0 10 s, back in the boot program after 30049 cycles
+hello2 (seed 21): exit 0 10 s, back in the boot program after 30050 cycles
+ctest (seed 13): exit 0 30 s, back in the boot program after 489767 cycles
+irq (seed 12): exit 0 44 s, back in the boot program after 797299 cycles
+irq2 (seed 22): exit 0 44 s, back in the boot program after 796648 cycles
+cm (seed 14): exit 0 88 s, back in the boot program after 1888623 cycles
+all done in 88 s
+ok    hello ended by itself
+ok    hello2 ended by itself
+ok    irq ended by itself
+ok    irq2 ended by itself
+ok    ctest ended by itself
+ok    cm ended by itself
+ok    ctest = expected.txt
+ok    irq 0 wrong results
+ok    irq2 0 wrong results
+ok    CoreMark crcs
+ok    CoreMark: only the run time is reported
+ok    echo returns the text
+ok    sobel no mismatch
+ok    sobel self test ok
+CoreMark/MHz     : 6.959
+all ok
+

@@ -1,0 +1,22 @@
+# clock gates, flops, latches, tristate, delay, physical cells; MIN3 lets ABC build ripple-carry chains
+CG*
+DFF*
+LAT*
+TBUF*
+TINV*
+DLY*
+ANTENNA*
+DECAP*
+FILL*
+WELLTAP
+TIE*
+FAX*
+HAX*
+MIN3*
+BUFX48
+BUFX64
+INVX64
+OR4*
+OR3*
+NOR4*
+AND4*

@@ -1,6 +1,6 @@
 # advanced-projects
 
-从零写的 RISC-V SoC，跑在 PYNQ-Z2（xc7z020clg400-1）上：顺序三发射 CPU + UART + NICE 卷积协处理器。
+从零写的 RISC-V SoC，跑在 PYNQ-Z2（xc7z020clg400-1）上：顺序三发射 CPU + UART + NICE 卷积协处理器。另有一份 130 nm 的流片版，从 RTL 一直做到版图（[见下面](#流片版从-rtl-到版图)）。
 
 | | 三发（默认） | 双发 | 来源 |
 |---|---:|---:|---|
@@ -28,6 +28,24 @@
 
 协处理器快 27.9 倍。最上面表里的 31.8 倍用的是仿真里的另一张图，软件在那张图上更慢；板上跑那张图也是 31.8 倍。
 
+## 流片版：从 RTL 到版图
+
+同一个 CPU（RAM、乘法器、协处理器的卷积为流片改过），用开源工艺 IHP SG13G2（130 nm）和开源工具做了一遍后端：综合、布局布线、三角签核、GDSII。**没有流片，下面的数字来自工具检查和仿真。**
+
+![流片版的最终版图](asic/results/chip.jpg)
+
+| | 结果 |
+|---|---|
+| 配置 | 三发，64 KB RAM，带协处理器 |
+| 频率（慢角 1.08 V / 125 °C） | **115.5 MHz**；算上 ±5% 片上偏差是 108.1 MHz |
+| 芯片面积 | **5.57 mm²**（2360 × 2360 µm） |
+| CoreMark/MHz | 6.96（布线后网表仿真，只跑了 12 轮、约 17 ms，不是正式成绩） |
+| DRC、天线、密度 | 0 违规（PDK 自带的 KLayout 规则） |
+| LVS | 一致（SRAM 按黑盒，只比引脚） |
+| 功能 | 布线后网表和 RTL 已证明等价，网表仿真全部通过 |
+
+不能直接送去流片：没有 IO 焊盘、静电保护和封环。完整的结果、限制和做法见 [asic/README.md](asic/README.md)，独立审查的报告在 [asic/REVIEW.md](asic/REVIEW.md)。
+
 ## 六个任务
 
 任务路线图：
@@ -45,7 +63,7 @@
 | 4 | NICE 四通道、itag 跟踪、Sobel | 完成。有一个限制：协处理器工作时，CPU 常常跟着等，不能同时干活（见 [docs/spec.md](docs/spec.md) 的"已知限制"） | `rtl/nice/` |
 | 5 | 软硬件对比：加速比、周期数 | 完成，板上实测和仿真一致 | `sw/sobel/` |
 | 5 | Fmax、LUT/FF/DSP/BRAM | 完成（双发没上过板） | `fpga/flow.tcl` 自动统计 |
-| 6 | 后端（选做） | 没开始，FPGA 版通过以后单独定 sky130 版 | |
+| 6 | 后端（选做） | 完成，做到 GDSII，用的是 IHP 130 nm。没有流片 | `asic/` |
 
 ## 上板
 
@@ -82,6 +100,7 @@ Vivado 自带的仿真器可以跑 `sim/tb_smoke.sv`（上电、握手），用 
 - [docs/spec.md](docs/spec.md)：规格、地址映射、NICE 指令、串口下载协议
 - [docs/architecture.md](docs/architecture.md)：CPU 怎么工作，为什么选这个结构
 - [docs/verification.md](docs/verification.md)：怎么验证的，没覆盖什么
+- [asic/README.md](asic/README.md)：流片版的结果、限制和做法
 - [CLAUDE.md](CLAUDE.md)：给 Claude Code 的交接，Vivado 部分照着它做
 
-第三方代码：`tests/riscv-tests`（BSD）、`sw/coremark/src`（EEMBC CoreMark，未改动）。
+第三方代码：`tests/riscv-tests`（BSD）、`sw/coremark/src`（EEMBC CoreMark，未改动）。流片版用的 IHP PDK、单元库和 SRAM 不在仓库里。

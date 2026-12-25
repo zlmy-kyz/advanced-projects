@@ -1,0 +1,8 @@
+strash
+&get -n
+&nf
+&put
+topo
+upsize
+dnsize
+stime -p

@@ -1,0 +1,7 @@
+strash
+dch -f
+map -B 0.9
+topo
+upsize
+dnsize
+stime -p

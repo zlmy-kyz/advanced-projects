@@ -1,0 +1,7 @@
+45a0d4872e26563225f1c5e071231c8e  out/s12/route.odb
+50cad2ccdd27e12f3d97038e0706d6ed  out/s12/chip.gds
+173b983eb9dbeb34f395ed92f9d87795  out/s12/chip_fill2.gds
+d64587f0616a4aa965c37bd1f9665593  out/s12/chip.v
+c700e61a60e5a071395b05728a23784c  out/s12/chip_pwr.v
+195032e291b918a39edd079cc605a36e  out/s12/chip.def
+df94cff966f426645b4e306e6191e0e0  out/s12/chip.spef

@@ -1,0 +1,14 @@
+cell types: layout 134 netlist 134 only layout [] only netlist []
+cells with different pin sets: 0 {}
+open pins in the netlist: 541
+instances: layout 195188 netlist 195188 differing cell counts: {}
+ports: only layout [] only netlist []
+nets: layout 132294 netlist 132294
+round 0 classes (inst, net): layout (157, 21644) netlist (157, 21644)
+round 10 classes (inst, net): layout (133139, 132214) netlist (133139, 132214)
+round 20 classes (inst, net): layout (133226, 132294) netlist (133226, 132294)
+round 21 classes (inst, net): layout (133226, 132294) netlist (133226, 132294)
+instances without a partner: 0  classes with more than one member: 645
+nets without a partner: 0  classes with more than one member: 0
+symmetric instance groups that are not plain parallel copies: 0 []  nets in symmetric groups: 0
+RESULT: same circuit, unique match

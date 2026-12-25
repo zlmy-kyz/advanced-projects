@@ -1,0 +1,25 @@
+03:41 out/s12/chip_fill2.gds 173b983eb9dbeb34f395ed92f9d87795
+03:44 via: chip_fill2_chip_via1_vian.lyrdb: clean (152 s, peak 1681 MB)
+03:47 poly: chip_fill2_chip_gatpoly_psd_cont_contbar.lyrdb: clean (196 s, peak 1850 MB)
+03:50 bulk: chip_fill2_chip_npnsubstratetie_schottkydiode_latchup.lyrdb: clean (166 s, peak 2330 MB)
+03:52 top: chip_fill2_chip_topvia1_topmetal1_topmetal1filler_topvia2_topmetal2_topmetal2filler_passiv_sealring_mim_copperpillar_pad_solderbump_metalslits_lbe.lyrdb: clean (126 s, peak 1622 MB)
+04:02 offgrid: chip_fill2_chip_offgrid.lyrdb: clean (412 s, peak 1981 MB)
+04:09 out/s12/chip_fill2.gds 173b983eb9dbeb34f395ed92f9d87795
+04:18 lvs stopped, only 216 MB left (it had 3475), again later
+04:28 ant_v: antenna v: clean (610 s) (612 s, peak 2602 MB)
+04:33 density: density: exit 0 clean (685 s) (686 s, peak 2382 MB)
+04:35 metal: chip_fill2_chip_metal1_metaln.lyrdb: clean (424 s, peak 3730 MB)
+04:35 eq: eq: clean, chip.v = out/e3/net.v = RTL, counter-example found (138 s) (140 s, peak 746 MB)
+04:39 mfill: chip_fill2_chip_metalnfiller.lyrdb: clean (218 s, peak 4631 MB)
+04:41 active: chip_fill2_chip_nwell_pwellblock_nbulay_activ_thickgateox.lyrdb: clean (372 s, peak 3750 MB)
+04:42 afill: chip_fill2_chip_activfiller.lyrdb: clean (206 s, peak 5408 MB)
+04:43 pfill stopped, only 241 MB left (it had 6466), again later
+04:56 out/s12/chip_fill2.gds 173b983eb9dbeb34f395ed92f9d87795
+05:08 lvs: lvs top: nets 132294 / 132294, same circuit | lvs: clean (694 s, peak 6081 MB)
+05:19 angle: chip_fill2_chip_angle.lyrdb: clean (708 s, peak 5633 MB)
+05:25 pfill: chip_fill2_chip_gatpolyfiller.lyrdb: clean (330 s, peak 5344 MB)
+05:25 maximal: == out/s12 drc --no_feol --no_beol --no_offgrid --no_angle --density_thr=5 exit 0 2444 s | chip_fill2_chip_full.lyrdb: clean
+05:25 ant_m: antenna m: clean (749 s)
+05:25 rule names that ran: 598, in out/s11_c564: 600, missing here: ['Ant.a', 'Ant.c']
+05:25 finished in 1737 s, all clean
+rule names compared again with the antenna logs included: 603, in out/s11_c564: 603, missing here: [], only here: []

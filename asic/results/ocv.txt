@@ -1,0 +1,157 @@
+OpenROAD 26Q4-3689-gd8cef75187-dirty 
+Features included (+) or not (-): -GPU +GUI
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ORD-0030] Using 10 thread(s).
+PNR ocv: crpr enabled 1 mode same_pin
+PNR ocv 0%: Fmax slow 115.5 MHz; hold ws slow 0.181 typ 0.098 fast 0.048; failing endpoints (tns) slow 0 (0.0) typ 0 (0.0) fast 0 (0.0)
+PNR ocv 3%: Fmax slow 111.3 MHz; hold ws slow 0.133 typ 0.068 fast 0.034; failing endpoints (tns) slow 0 (0.0) typ 0 (0.0) fast 0 (0.0)
+PNR ocv 5%: Fmax slow 108.1 MHz; hold ws slow 0.051 typ 0.020 fast 0.001; failing endpoints (tns) slow 0 (0.0) typ 0 (0.0) fast 0 (0.0)
+Startpoint: u.u_nice.prv[23]_reg
+            (rising edge-triggered flip-flop clocked by clk)
+Endpoint: u.u_nice.g_k[0].g_p[0].pp[55]_reg
+          (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: min
+Corner: slow
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock source latency
+   0.236    0.236 ^ clk (in)
+   0.278    0.514 ^ u_cr0/Y (BUFX16)
+   0.208    0.722 ^ u_cr1/Y (BUFX16)
+   0.244    0.966 ^ u_dly0/Y (DLY1X2)
+   0.206    1.171 ^ u_dly1/Y (DLY1X2)
+   0.210    1.381 ^ u_dly2/Y (DLY1X2)
+   0.209    1.591 ^ u_dly3/Y (DLY1X2)
+   0.492    2.083 ^ u_dly4/Y (DLY1X2)
+   0.287    2.370 ^ u_ci/Y (BUFX16)
+   0.157    2.526 ^ clkbuf_0_clk_i/Y (BUFX16)
+   0.155    2.682 ^ clkbuf_1_0_0_clk_i/Y (BUFX16)
+   0.152    2.833 ^ clkbuf_1_0_1_clk_i/Y (BUFX16)
+   0.151    2.985 ^ clkbuf_2_0_0_clk_i/Y (BUFX16)
+   0.148    3.133 ^ clkbuf_2_0_1_clk_i/Y (BUFX16)
+   0.152    3.285 ^ clkbuf_2_0_2_clk_i/Y (BUFX16)
+   0.159    3.444 ^ clkbuf_3_1_0_clk_i/Y (BUFX16)
+   0.161    3.606 ^ clkbuf_4_2_0_clk_i/Y (BUFX16)
+   0.227    3.833 ^ clkbuf_4_2_1_clk_i/Y (BUFX16)
+   0.217    4.050 ^ clkbuf_leaf_189_clk_i/Y (BUFX16)
+   0.339    4.389 ^ _128180__sp1/ECK (CGX3)
+   0.000    4.389 ^ u.u_nice.prv[23]_reg/CK (DFFQX1)
+   0.344    4.733 v u.u_nice.prv[23]_reg/Q (DFFQX1)
+   0.120    4.853 v hold46743/Y (BUFX3)
+   0.113    4.966 v hold46578/Y (BUFX3)
+   0.113    5.079 v hold46744/Y (BUFX3)
+   0.210    5.289 v hold_757_0_h1/Y (DLY1X2)
+   0.000    5.289 v u.u_nice.g_k[0].g_p[0].pp[55]_reg/D (DFFQX1)
+            5.289   data arrival time
+
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock source latency
+   0.267    0.267 ^ clk (in)
+   0.312    0.579 ^ u_cr0/Y (BUFX16)
+   0.233    0.812 ^ u_cr1/Y (BUFX16)
+   0.274    1.086 ^ u_dly0/Y (DLY1X2)
+   0.232    1.317 ^ u_dly1/Y (DLY1X2)
+   0.236    1.553 ^ u_dly2/Y (DLY1X2)
+   0.236    1.789 ^ u_dly3/Y (DLY1X2)
+   0.557    2.346 ^ u_dly4/Y (DLY1X2)
+   0.591    2.937 ^ u_dly5/Y (DLY1X2)
+   0.250    3.187 ^ u_cd.u_b/Y (BUFX16)
+   0.176    3.363 ^ clkbuf_0_clk_c/Y (BUFX16)
+   0.179    3.543 ^ clkbuf_1_0_0_clk_c/Y (BUFX16)
+   0.164    3.707 ^ clkbuf_1_0_1_clk_c/Y (BUFX16)
+   0.163    3.869 ^ clkbuf_2_0_0_clk_c/Y (BUFX16)
+   0.166    4.035 ^ clkbuf_2_0_1_clk_c/Y (BUFX16)
+   0.165    4.200 ^ clkbuf_2_0_2_clk_c/Y (BUFX16)
+   0.164    4.364 ^ clkbuf_3_1_0_clk_c/Y (BUFX16)
+   0.187    4.551 ^ clkbuf_3_1_1_clk_c/Y (BUFX16)
+   0.179    4.730 ^ clkbuf_4_2_0_clk_c/Y (BUFX16)
+   0.326    5.057 ^ clkbuf_5_5_0_clk_c/Y (BUFX16)
+   0.317    5.373 ^ clkbuf_leaf_79_clk_c/Y (BUFX16)
+   0.004    5.378 ^ u.u_nice.g_k[0].g_p[0].pp[55]_reg/CK (DFFQX1)
+   0.050    5.428   clock uncertainty
+  -0.263    5.164   clock reconvergence pessimism
+   0.074    5.238   library hold time
+            5.238   data required time
+-----------------------------------------------------------
+            5.238   data required time
+           -5.289   data arrival time
+-----------------------------------------------------------
+            0.051   slack (MET)
+
+
+Startpoint: u.u_core.ad3[4]_reg (rising edge-triggered flip-flop clocked by clk)
+Endpoint: u.u_core.mm_addr[4]_reg
+          (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: min
+Corner: fast
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock source latency
+   0.104    0.104 ^ clk (in)
+   0.108    0.212 ^ u_cr0/Y (BUFX16)
+   0.095    0.307 ^ u_cr1/Y (BUFX16)
+   0.106    0.414 ^ u_dly0/Y (DLY1X2)
+   0.082    0.496 ^ u_dly1/Y (DLY1X2)
+   0.084    0.580 ^ u_dly2/Y (DLY1X2)
+   0.084    0.664 ^ u_dly3/Y (DLY1X2)
+   0.198    0.861 ^ u_dly4/Y (DLY1X2)
+   0.199    1.060 ^ u_dly5/Y (DLY1X2)
+   0.089    1.149 ^ u_cd.u_b/Y (BUFX16)
+   0.065    1.214 ^ clkbuf_0_clk_c/Y (BUFX16)
+   0.070    1.284 ^ clkbuf_1_0_0_clk_c/Y (BUFX16)
+   0.063    1.347 ^ clkbuf_1_0_1_clk_c/Y (BUFX16)
+   0.063    1.409 ^ clkbuf_2_0_0_clk_c/Y (BUFX16)
+   0.063    1.472 ^ clkbuf_2_0_1_clk_c/Y (BUFX16)
+   0.064    1.537 ^ clkbuf_2_0_2_clk_c/Y (BUFX16)
+   0.062    1.599 ^ clkbuf_3_1_0_clk_c/Y (BUFX16)
+   0.072    1.671 ^ clkbuf_3_1_1_clk_c/Y (BUFX16)
+   0.070    1.741 ^ clkbuf_4_3_0_clk_c/Y (BUFX16)
+   0.113    1.854 ^ clkbuf_5_6_0_clk_c/Y (BUFX16)
+   0.124    1.978 ^ clkbuf_leaf_377_clk_c/Y (BUFX16)
+   0.003    1.981 ^ u.u_core.ad3[4]_reg/CK (DFFQX1)
+   0.217    2.198 v u.u_core.ad3[4]_reg/Q (DFFQX1)
+   0.002    2.200 v u.u_core.mm_addr[4]_reg/D (DFFQX1)
+            2.200   data arrival time
+
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock source latency
+   0.118    0.118 ^ clk (in)
+   0.121    0.239 ^ u_cr0/Y (BUFX16)
+   0.107    0.346 ^ u_cr1/Y (BUFX16)
+   0.120    0.465 ^ u_dly0/Y (DLY1X2)
+   0.093    0.558 ^ u_dly1/Y (DLY1X2)
+   0.095    0.653 ^ u_dly2/Y (DLY1X2)
+   0.094    0.747 ^ u_dly3/Y (DLY1X2)
+   0.223    0.971 ^ u_dly4/Y (DLY1X2)
+   0.132    1.103 ^ u_ci/Y (BUFX16)
+   0.074    1.177 ^ clkbuf_0_clk_i/Y (BUFX16)
+   0.075    1.252 ^ clkbuf_1_0_0_clk_i/Y (BUFX16)
+   0.077    1.328 ^ clkbuf_1_0_1_clk_i/Y (BUFX16)
+   0.074    1.402 ^ clkbuf_2_0_0_clk_i/Y (BUFX16)
+   0.073    1.475 ^ clkbuf_2_0_1_clk_i/Y (BUFX16)
+   0.074    1.550 ^ clkbuf_2_0_2_clk_i/Y (BUFX16)
+   0.075    1.625 ^ clkbuf_3_1_0_clk_i/Y (BUFX16)
+   0.083    1.708 ^ clkbuf_4_3_0_clk_i/Y (BUFX16)
+   0.108    1.816 ^ clkbuf_4_3_1_clk_i/Y (BUFX16)
+   0.117    1.933 ^ clkbuf_leaf_174_clk_i/Y (BUFX16)
+   0.283    2.216 ^ _081471__sp7/ECK (CGX3)
+   0.005    2.222 ^ u.u_core.mm_addr[4]_reg/CK (DFFQX1)
+   0.050    2.272   clock uncertainty
+  -0.109    2.162   clock reconvergence pessimism
+   0.037    2.199   library hold time
+            2.199   data required time
+-----------------------------------------------------------
+            2.199   data required time
+           -2.200   data arrival time
+-----------------------------------------------------------
+            0.001   slack (MET)
+
+
+PNR ocv: 134 endpoints in hold5_final.txt

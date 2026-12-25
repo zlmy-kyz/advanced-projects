@@ -1,0 +1,18 @@
+size _075508_ NOR2BX2
+size _076879_ NOR2BX2
+size _076540_ NOR2BX2
+size _135349_ NAND2X3
+size _070513_ AOI221X3
+buf _106694_/Y BUFX4 0.3
+buf _113011_/Y BUFX4 0.4
+buf _114788_/Y BUFX6 0.4
+buf _112959_/Y BUFX6 0.4
+buf u.u_core.e2[723]_reg/Q BUFX4 0.3
+buf _083167_/Y BUFX8 0.1
+buf _082922_/Y BUFX8 0.1
+buf _084088_/Y BUFX8 0.1
+buf _082789_/Y BUFX6 0.3
+buf _087659_/Y BUFX12 0.1
+buf u.u_ram.g_bank[1].u.g_d[0].u.g_1024x32.u/A_DOUT[11] BUFX8 0.2
+buf u.u_ram.g_bank[3].u.g_d[0].u.g_1024x32.u/A_DOUT[1] BUFX8 0.2
+buf u.u_ram.g_bank[1].u.g_d[3].u.g_1024x32.u/A_DOUT[28] BUFX8 0.2

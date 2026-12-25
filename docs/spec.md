@@ -11,7 +11,7 @@
 | 串口 | 40 针树莓派接口外接 3.3V USB 转 TTL，默认 921600，8N1 |
 | Sobel | 最大 320×240，图由电脑经串口发送 |
 | Linux | 第二阶段。现在预留：CLINT 地址兼容、外设读的"取消后重来"机制可以直接给 Cache 缺失用 |
-| sky130 | FPGA 版通过以后单独定规格 |
+| 流片版 | IHP SG13G2（130 nm），三发，64 KB RAM，已做到版图，见 [asic/README.md](../asic/README.md)。本文写的是 FPGA 版 |
 
 ## 地址映射
 

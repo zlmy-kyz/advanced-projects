@@ -1,0 +1,51 @@
+trim _140635_/A0 1
+trim _140636_/A0 1
+size u_ckm9 BUFX1
+size u_ckm20 BUFX1
+size wire25874 BUFX24
+size _072280_ AOI2B1X2
+size rebuffer46194 BUFX16
+size rebuffer45996 BUFX2
+size wire26372 BUFX24
+size wire25877 BUFX6
+size _080151_ XNOR2X1
+size u_ckm25 BUFX1
+size wire25961 BUFX24
+size u_ckm0 BUFX1
+size wire25962 BUFX12
+size wire25827 BUFX32
+size rebuffer45715 BUFX3
+size u_ckm1 BUFX1
+size u_ckm10 BUFX1
+size u_ckm2 BUFX1
+size u_ckm11 BUFX1
+size u_ckm3 BUFX1
+size u_ckm12 BUFX1
+size rebuffer46069 BUFX6
+size u_ckm13 BUFX1
+size u_ckm5 BUFX1
+size u_ckm14 BUFX1
+size u_ckm15 BUFX1
+size wire25951 BUFX24
+size rebuffer47603 BUFX6
+size u_ckm7 BUFX1
+size load_slew25876 BUFX12
+size rebuffer46568 BUFX6
+size u_ckm8 BUFX1
+diode _074995_/A0
+diode _098136_/C
+diode _096207_/A0
+diode _077761_/A1
+diode _119840__sp9/E
+diode u.u_nice.g_k[0].g_p[2].pp[21]_reg/D
+diode _100733__sp25/E
+diode _100759__sp19/E
+diode u.u_core.u_ifu.hist1[0]_reg/D
+diode u.u_core.u_ifu.hist1[3]_reg/D
+diode _141255_/A
+diode _100727__sp10/E
+diode _100727__sp26/E
+diode _078165_/B
+diode u.u_nice.g_lb[0].mem[26][7]_reg/D
+diode load_slew43997/A
+diode load_slew44230/A
